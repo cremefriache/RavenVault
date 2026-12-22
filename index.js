@@ -1,5 +1,5 @@
 /**
- * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3.1`).
+ * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3.2`).
  *
  * Served from `/scripts/extensions/third-party/st-vault-rag/index.js` and paired with
  * the `st-vault-rag` Server Plugin (`/api/plugins/st-vault-rag/*`).
@@ -1739,6 +1739,7 @@ async function runSingleDocumentCompilation({
     settings,
     activeSource,
     activeApiUrl,
+    excludeRelPath = '',
     prefix = '',
     reportCompilerProgress,
 }) {
@@ -1752,6 +1753,7 @@ async function runSingleDocumentCompilation({
                 sourceName,
                 rawText,
                 apiBaseUrl: activeApiUrl,
+                ...(excludeRelPath ? { excludeRelPath } : {}),
             }),
         });
         if (!resp.ok) {
@@ -1818,7 +1820,12 @@ async function runSingleDocumentCompilation({
     const planResp = await fetch(`${PLUGIN_BASE}/compiler/plan`, {
         method: 'POST',
         headers: getRequestHeaders(),
-        body: JSON.stringify({ chunks, rawChunkReplies }),
+        body: JSON.stringify({
+            vaultId: targetVaultId,
+            chunks,
+            rawChunkReplies,
+            ...(excludeRelPath ? { excludeRelPath } : {}),
+        }),
     });
     if (!planResp.ok) {
         const errText = await planResp.text().catch(() => '');
@@ -1835,14 +1842,15 @@ async function runSingleDocumentCompilation({
     const rawPageReplies = [];
     for (let eIdx = 0; eIdx < entities.length; eIdx += 1) {
         const entity = entities[eIdx];
+        const mergeSuffix = entity.isMerge ? ' (enriching existing note)' : '';
         reportCompilerProgress(
-            `${prefix}Writing wiki page ${eIdx + 1}/${entities.length}: ${entity.title}...`,
+            `${prefix}Writing wiki page ${eIdx + 1}/${entities.length}: ${entity.title}${mergeSuffix}...`,
             'neutral',
         );
         const pageReply = await ctx.generateRaw({
             systemPrompt: escapeStMacros(pageSystemPrompt),
             prompt: escapeStMacros(entity.userPrompt),
-            responseLength: 900,
+            responseLength: entity.isMerge ? 1300 : 900,
             trimNames: false,
         });
         rawPageReplies.push(String(pageReply ?? ''));
@@ -1864,6 +1872,7 @@ async function runSingleDocumentCompilation({
             chunkCount: chunks.length,
             entities,
             rawPageReplies,
+            ...(excludeRelPath ? { excludeRelPath } : {}),
         }),
     });
     if (!finResp.ok) {
@@ -1894,6 +1903,7 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
     };
     const targetVaultId = vaultId || getTargetWriteVaultId();
     let totalEntities = 0;
+    let totalMerged = 0;
     let lastData = null;
 
     isCompilerRunning = true;
@@ -1920,11 +1930,15 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
             });
 
             totalEntities += Number(data.compiled?.entityCount ?? 0);
+            totalMerged += Number(data.compiled?.mergedCount ?? 0);
             lastData = data;
         }
 
         if (lastData) {
-            const doneMsg = `Compiled ${totalEntities} wiki page(s) into '${targetVaultId}' (${lastData.sync?.sectionCount ?? 0} sections)!`;
+            const mergeDetail = totalMerged > 0
+                ? `${Math.max(0, totalEntities - totalMerged)} new, ${totalMerged} merged · `
+                : '';
+            const doneMsg = `Compiled ${totalEntities} wiki page(s) into '${targetVaultId}' (${mergeDetail}${lastData.sync?.sectionCount ?? 0} sections)!`;
             reportCompilerProgress(doneMsg, 'success');
             notifyToast('success', doneMsg);
             if (typeof onSuccess === 'function') {
@@ -2424,6 +2438,9 @@ async function openVaultManagerModal() {
         if (modalImportActiveWiBtn && 'disabled' in modalImportActiveWiBtn) {
             modalImportActiveWiBtn.disabled = isBusy;
         }
+        modalImport?.triggers?.md?.setDisabled?.(isBusy);
+        modalImport?.triggers?.folder?.setDisabled?.(isBusy);
+        modalImport?.triggers?.lorebook?.setDisabled?.(isBusy);
         syncModalCompileActiveNoteUi();
     }
 
@@ -3266,8 +3283,12 @@ async function openVaultManagerModal() {
 
     guardDiscardBtn?.addEventListener?.('click', async () => {
         const action = pendingConfirmAction;
-        baselinePath = String(notePathInput?.value ?? '');
-        baselineContent = String(noteContentEl?.value ?? '');
+        if (notePathInput) {
+            notePathInput.value = baselinePath;
+        }
+        if (noteContentEl) {
+            noteContentEl.value = baselineContent;
+        }
         syncDirtyBadge();
         closeConfirmBar();
         if (typeof action?.onProceed === 'function') {
@@ -3443,6 +3464,7 @@ async function openVaultManagerModal() {
                     settings: liveSettings,
                     activeSource,
                     activeApiUrl,
+                    excludeRelPath: sourceRelPath,
                     reportCompilerProgress,
                 });
 
@@ -3455,8 +3477,9 @@ async function openVaultManagerModal() {
                     generatedPaths.add(String(data.compiled.indexRelPath).trim());
                 }
 
+                const entityCount = Number(data?.compiled?.entityCount ?? 0);
                 let mutedOriginal = false;
-                if (!generatedPaths.has(sourceRelPath)) {
+                if (entityCount > 0 && !generatedPaths.has(sourceRelPath)) {
                     const existingNote = currentNotes.find(n => n.rel_path === sourceRelPath);
                     if (existingNote?.pinned) {
                         await fetch(`${PLUGIN_BASE}/notes/pin`, {
@@ -3486,14 +3509,15 @@ async function openVaultManagerModal() {
                 await reloadModalAll(targetVaultId);
                 void refreshDrawerPinnedSummary();
                 const firstSplitRel = String(data?.compiled?.files?.[0]?.relPath ?? '').trim();
-                if (firstSplitRel && currentNotes.some(n => n.rel_path === firstSplitRel)) {
+                if (!isEditorDirty() && firstSplitRel && currentNotes.some(n => n.rel_path === firstSplitRel)) {
                     await loadNoteIntoEditor(firstSplitRel);
                 }
 
-                const entityCount = Number(data?.compiled?.entityCount ?? 0);
+                const mergedCount = Number(data?.compiled?.mergedCount ?? 0);
+                const mergeNote = mergedCount > 0 ? ` (${Math.max(0, entityCount - mergedCount)} new, ${mergedCount} merged)` : '';
                 const doneMsg = mutedOriginal
-                    ? `Split '${sourceRelPath}' into ${entityCount} wiki page(s) in '${targetVaultId}' and muted the original note!`
-                    : `Split '${sourceRelPath}' into ${entityCount} wiki page(s) in '${targetVaultId}'!`;
+                    ? `Split '${sourceRelPath}' into ${entityCount} wiki page(s)${mergeNote} in '${targetVaultId}' and muted the original note!`
+                    : `Split '${sourceRelPath}' into ${entityCount} wiki page(s)${mergeNote} in '${targetVaultId}'!`;
                 reportCompilerProgress(doneMsg, 'success');
                 notifyToast('success', doneMsg);
             } catch (err) {

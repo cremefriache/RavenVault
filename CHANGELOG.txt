@@ -1,6 +1,10 @@
 RavenVault Changelog
 ====================
 
+v1.3.2
+------
+- Added **Additive Multi-Document Wiki Merging** across `AI Compile Doc to Wiki`, `AI Split Open Note to Wiki`, and `vault:cli -- compile`: compiling a 2nd/3rd/Nth document into an existing vault now detects matching entity notes (by slug, title, or alias), feeds the existing note's Markdown body alongside new excerpts into Pass 2 so existing lore is enriched rather than overwritten, unions `aliases`/`tags`/`related` frontmatter while preserving user `constant: true` / `visibility: secret` / `known_by` settings, seeds cross-document `[[wikilinks]]` to prior vault notes, excludes muted notes & the currently-splitting source monolith from self-collision, and maintains a cumulative `wiki/index.md` catalog across all active wiki pages.
+
 v1.3.1
 ------
 - Added 1:1 SillyTavern Lorebook **Always-Active (`constant: true` / Blue-Dot)** persistent note support (`constant`, `always`, and `pinned` YAML frontmatter flags, SQLite `SCHEMA_VERSION = '4'` `pages.is_constant` column with automatic upgrade migration, and full Lorebook round-trip).

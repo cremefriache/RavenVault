@@ -28,6 +28,7 @@ import {
     compileDocumentToVault,
     planWikiCompilation,
     prepareDocumentChunks,
+    readExistingVaultWikiContext,
 } from '../core/doc-compiler.mjs';
 import { createVaultEmbedder, DEFAULT_TRANSFORMERS_MODEL } from '../core/embedder.mjs';
 import { convertLorebookToMarkdownNotes } from '../core/lorebook-converter.mjs';
@@ -2159,14 +2160,22 @@ export async function init(router) {
                     ...extractEmbedderPayload(req.body),
                 },
                 async ({ idx, resolved }) => {
+                    const metaPath = await getVaultMetaPath(req, resolved.vaultId);
+                    const meta = await readVaultMeta(metaPath);
+                    const excludeRelPaths = typeof req.body?.excludeRelPath === 'string' && req.body.excludeRelPath.trim()
+                        ? [req.body.excludeRelPath.trim()]
+                        : [];
                     const compiled = await compileDocumentToVault({
                         rawText,
                         sourceName: String(req.body?.sourceName || 'uploaded-document'),
                         vaultDir: resolved.vaultDir,
+                        subDir: req.body?.subDir,
                         apiBaseUrl: validatedApiBaseUrl,
                         apiKey: String(req.body?.apiKey || 'not-needed'),
                         model: String(req.body?.model || ''),
                         maxEntities,
+                        excludeRelPaths,
+                        disabledRelPaths: meta.disabledRelPaths,
                     });
                     const syncResult = await idx.syncVault();
                     return { ok: true, vaultId: resolved.vaultId, compiled, sync: syncResult };
@@ -2227,6 +2236,14 @@ export async function init(router) {
                 });
             }
 
+            const totalChunkChars = chunks.reduce((sum, c) => sum + c.length, 0);
+            if (totalChunkChars > MAX_COMPILE_RAW_TEXT_CHARS) {
+                return res.status(413).json({
+                    ok: false,
+                    error: `Total chunks length exceeds maximum allowed length (${MAX_COMPILE_RAW_TEXT_CHARS} characters).`,
+                });
+            }
+
             const rawChunkReplies = req.body?.rawChunkReplies;
             if (
                 !Array.isArray(rawChunkReplies)
@@ -2238,13 +2255,45 @@ export async function init(router) {
                     error: 'rawChunkReplies must be an array of strings matching chunks length.',
                 });
             }
+            if (rawChunkReplies.some(r => r.length > 100_000)) {
+                return res.status(413).json({
+                    ok: false,
+                    error: 'Individual rawChunkReplies entry exceeds 100000 characters.',
+                });
+            }
 
             const parsedMax = Number(req.body?.maxEntities);
             const maxEntities = Number.isFinite(parsedMax) && parsedMax > 0
                 ? Math.min(50, Math.max(1, Math.floor(parsedMax)))
                 : 30;
 
-            const planned = planWikiCompilation({ chunks, rawChunkReplies, maxEntities });
+            let existingPages = [];
+            const hasExplicitVaultTarget = Boolean(
+                (typeof req.body?.vaultId === 'string' && req.body.vaultId.trim())
+                || (typeof req.body?.externalPath === 'string' && req.body.externalPath.trim()),
+            );
+            if (hasExplicitVaultTarget || req?.user?.directories?.root) {
+                const resolved = await preflightExistingVaultPaths(req, req.body?.vaultId, req.body?.externalPath);
+                if (resolved) {
+                    const metaPath = await getVaultMetaPath(req, resolved.vaultId);
+                    const meta = await readVaultMeta(metaPath);
+                    const excludeRelPaths = typeof req.body?.excludeRelPath === 'string' && req.body.excludeRelPath.trim()
+                        ? [req.body.excludeRelPath.trim()]
+                        : [];
+                    existingPages = await readExistingVaultWikiContext(resolved.vaultDir, {
+                        excludeRelPaths,
+                        disabledRelPaths: meta.disabledRelPaths,
+                    });
+                }
+            }
+
+            const planned = planWikiCompilation({
+                chunks,
+                rawChunkReplies,
+                maxEntities,
+                subDir: req.body?.subDir,
+                existingPages,
+            });
             return res.json({ ok: true, ...planned });
         } catch (err) {
             return sendError(res, err);
@@ -2283,6 +2332,12 @@ export async function init(router) {
                     error: 'rawPageReplies must be an array of strings matching entities length.',
                 });
             }
+            if (entities.length === 0) {
+                return res.status(422).json({
+                    ok: false,
+                    error: 'Cannot finalize wiki compilation with 0 extracted entities.',
+                });
+            }
 
             const rawChunkCount = req.body?.chunkCount;
             const parsedChunkCount = rawChunkCount !== undefined && rawChunkCount !== null && rawChunkCount !== ''
@@ -2300,12 +2355,22 @@ export async function init(router) {
                     ...extractEmbedderPayload(req.body),
                 },
                 async ({ idx, resolved }) => {
+                    const metaPath = await getVaultMetaPath(req, resolved.vaultId);
+                    const meta = await readVaultMeta(metaPath);
+                    const excludeRelPaths = typeof req.body?.excludeRelPath === 'string' && req.body.excludeRelPath.trim()
+                        ? [req.body.excludeRelPath.trim()]
+                        : [];
+                    const existingPages = await readExistingVaultWikiContext(resolved.vaultDir, {
+                        excludeRelPaths,
+                        disabledRelPaths: meta.disabledRelPaths,
+                    });
                     const built = buildCompiledVaultFiles({
                         sourceName: String(req.body?.sourceName || 'uploaded-document'),
                         rawText,
                         subDir: req.body?.subDir,
                         entities,
                         rawPageReplies,
+                        existingPages,
                     });
 
                     const filesToWrite = [built.rawFile, ...built.pageFiles, built.indexFile];
@@ -2326,6 +2391,8 @@ export async function init(router) {
                             sourceName: built.cleanSourceName,
                             chunkCount,
                             entityCount: built.pageFiles.length,
+                            createdCount: built.createdCount,
+                            mergedCount: built.mergedCount,
                             indexRelPath: built.indexFile.relPath,
                             files: built.pageFiles.map(f => f.meta),
                         },

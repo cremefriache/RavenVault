@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { bufferToFloat32, createVaultEmbedder, float32ToBuffer } from '../core/embedder.mjs';
-import { planWikiCompilation } from '../core/doc-compiler.mjs';
+import { buildCompiledVaultFiles, planWikiCompilation } from '../core/doc-compiler.mjs';
 import { convertLorebookToMarkdownNotes } from '../core/lorebook-converter.mjs';
 import { estimateTokens, parseMarkdownNote, slugifyId } from '../core/markdown-parser.mjs';
 import { buildSafeFts5Query, escapeStMacros, ObsidianVaultIndex, queryVaultsUnified } from '../core/vault-index.mjs';
@@ -110,6 +110,38 @@ describe('RavenVault Core Parser, Lorebook Converter & Macro Safety', () => {
             ],
         });
         assert.deepEqual(planned.allTitles, ['Grey-Beard', 'Edan']);
+
+        // Additive multi-doc wiki merging enriches existing pages & builds cumulative index.md
+        const existingPages = [{
+            relPath: 'wiki/locations/edan.md',
+            pageId: 'loc_edan',
+            title: 'Edan',
+            entityType: 'location',
+            rawEntityType: 'location',
+            aliases: ['Republic of Edan'],
+            tags: ['doc-1'],
+            related: [],
+            visibility: 'public',
+            knownBy: [],
+            constant: true,
+            summary: 'Roman towns.',
+            body: '# Edan\n\nRoman architecture and taverns.',
+        }];
+        const plan2 = planWikiCompilation({
+            chunks: ['Doc 2 adds border patrols to Edan.'],
+            rawChunkReplies: ['[{"title":"Edan","type":"location","summary":"Border patrols."}]'],
+            existingPages,
+        });
+        assert.equal(plan2.entities[0].isMerge, true);
+        const built2 = buildCompiledVaultFiles({
+            sourceName: 'doc-2',
+            rawText: 'Doc 2.',
+            entities: plan2.entities,
+            rawPageReplies: ['# Edan\n\nRoman architecture, taverns, and border patrols.'],
+            existingPages,
+        });
+        assert.equal(built2.mergedCount, 1);
+        assert.ok(built2.pageFiles[0].content.includes('constant: true'));
     });
 });
 
