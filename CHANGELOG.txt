@@ -1,6 +1,19 @@
 RavenVault Changelog
 ====================
 
+v1.3.0
+------
+- Upgraded SQLite FTS5 indexing (`SCHEMA_VERSION = '3'`) to `tokenize = 'porter unicode61'` with full virtual-table drop/recreate migration so English inflections (`tavern` <-> `taverns`, `smuggle` <-> `smuggling`) match cleanly while preserving CJK/Unicode and quoted hyphenated phrases.
+- Added per-tier small-vault BM25+ positive-IDF smoothing (`N < 8` sections) with a dedicated conversational chitchat guard (`SMALL_VAULT_CHITCHAT_TERMS`) so 1–2 note vaults retrieve accurately while maintaining `0`-token chitchat gating.
+- Upgraded Gazetteer matching with bidirectional `4+`-character singular/plural/possessive inflection matching and meaningful leaf `##` section-heading Gazetteer indexing (`(Part N)` stripped, generic structural headings excluded), plus compendium-aware per-file chunk caps (`pageSectionCount >= 8` or `<= 2` pages) and dynamic high-budget scaling (`tokenBudget > 600`) for `30k`-token monolithic `.md` compendiums without pre-splitting.
+- Added full diagnostic gate `telemetry` (`topBm25`, `topCosine`, `gazetteerHits`, `effectiveEmbedderMode`, `embedderFallbackReason`) across `core`, `server-plugin`, and `ui-extension` previews and summaries (`#st_vault_rag_last_preview`, `#st_vault_rag_modal_last_preview`, `#st_vault_rag_modal_retrieval_summary`).
+- Redesigned Extensions drawer with Miller's Law chunking (`<= 5` daily-driver controls upfront), live active-tier + target-vault indicator (`#st_vault_rag_target_indicator`), plain-language labels/tooltips, and a collapsible `Advanced Settings, Imports & Tuning` disclosure (`#st_vault_rag_advanced_details`).
+- Added a clean 3-step **Server Plugin Setup Walkthrough** (with 1-click command copy buttons, `SETUP` Magic Wand badge, and live `Check Connection` auto-unlock) that hides inactive controls whenever SillyTavern hasn't loaded the companion Server Plugin yet.
+- Expanded `Import Notes & Docs` (`0` LLM calls, multi-file) to ingest `.txt`, `.pdf`, `.docx`, and `.epub` alongside `.md`/`.markdown`, enabled `.txt` ingestion in folder uploads, added multi-file Lorebook `.json` & AI Doc compilation, exposed `Compiler LLM URL` (`#st_vault_rag_compiler_api_url`, pre-allowing standard local ports `5001`, `5011`, `11434`, `1234`, `8080`, `5000`), and replaced raw HTML `404`/`502` responses with actionable setup hints.
+- Upgraded the RavenVault Manager modal with an active-tier & target-vault context banner, collapsible Last Retrieval preview, in-modal 1-click import toolbar (`.md`, Obsidian folder, Lorebook `.json`, Bound Character WI, Compile Doc), and an empty-state onboarding card.
+- Added inline confirmation & unsaved-changes guards (`role="alertdialog"`) protecting `Delete Vault`, `Delete Note`, note/vault switching, `New Note`, and modal closing (`onClosing`), plus `Ctrl+S` / `Cmd+S` keyboard save and live dirty/saved state badges.
+- Updated styling to adaptive `--SmartTheme*` + `color-mix()` tokens for crisp dark/light SillyTavern themes, added mobile/narrow-viewport responsiveness (`<= 720px` / `<= 480px`), and added keyboard accessibility (`Enter`/`Space`) on the Magic Wand shortcut.
+
 v1.2.1
 ------
 - Added 1-click **Open RavenVault** shortcut inside SillyTavern's chat-bar Magic Wand menu (`#extensionsMenu`, right alongside Vanilla's *Open Data Bank*) with a live `ON` / `OFF` quick-toggle pill and synced **Active** toggle inside the Vault & Note Manager popup.

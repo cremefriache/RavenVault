@@ -25,7 +25,7 @@ import {
     parseMarkdownNote,
 } from './markdown-parser.mjs';
 
-const SCHEMA_VERSION = '2';
+const SCHEMA_VERSION = '3';
 
 const TIER_PRECEDENCE = {
     chat: 3,
@@ -211,7 +211,238 @@ const ENGLISH_STOPWORDS = new Set([
     'while', 'who', 'whom', 'why', 'will', 'with', 'without', 'would', 'you', 'your',
 ]);
 
+const SMALL_VAULT_CHITCHAT_TERMS = new Set([
+    'afternoon', 'alright', 'breakfast', 'coffee', 'dinner', 'doing', 'evening', 'feel',
+    'feeling', 'fine', 'headache', 'hello', 'hey', 'hi', 'how', 'hungry', 'lunch', 'maybe',
+    'morning', 'nice', 'night', 'ok', 'okay', 'outside', 'please', 'rain', 'raining', 'sleep',
+    'slept', 'soon', 'sorry', 'thank', 'thanks', 'tired', 'today', 'tomorrow', 'tonight',
+    'weather', 'yesterday',
+]);
+
+const GENERIC_STRUCTURAL_HEADINGS = new Set([
+    'overview', 'introduction', 'intro', 'summary', 'notes', 'history', 'background',
+    'appearance', 'personality', 'details', 'general', 'index', 'contents', 'table of contents',
+]);
+
 const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+function tokenizeForMatch(text) {
+    const cleaned = String(text ?? '')
+        .normalize('NFC')
+        .replace(/[’']/g, "'")
+        .replace(/([\p{L}\p{N}]+)'s(?![\p{L}\p{N}])/gu, '$1')
+        .toLowerCase();
+    return cleaned.match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+function normalizeStemToken(token) {
+    const raw = String(token ?? '').toLowerCase();
+    if (!raw || CJK_SCRIPT_RE.test(raw) || /\d/.test(raw) || raw.length < 4) {
+        return raw;
+    }
+    let t = raw;
+    // 1. Plural/noun suffixes
+    if (t.length >= 5 && t.endsWith('ies')) {
+        t = `${t.slice(0, -3)}y`;
+    } else if (t.length >= 6 && /(?:ch|sh|x|z|ss)es$/.test(t)) {
+        t = t.slice(0, -2);
+    } else if (t.length >= 5 && t.endsWith('s') && !/(?:ss|is|us|ous)$/.test(t)) {
+        t = t.slice(0, -1);
+    }
+    // 2. Verb inflections
+    if (t.length >= 6 && t.endsWith('ing')) {
+        t = t.slice(0, -3);
+        if (t.length >= 4) {
+            t = t.replace(/([bcdfghjklmnpqrstvwxz])\1$/, '$1');
+        }
+    } else if (t.length >= 5 && t.endsWith('ed')) {
+        t = t.slice(0, -2);
+        if (t.length >= 4) {
+            t = t.replace(/([bcdfghjklmnpqrstvwxz])\1$/, '$1');
+        }
+    }
+    // 3. Trailing silent `-e` normalization
+    if (t.length >= 5 && t.endsWith('e') && !/[aeiou]e$/.test(t)) {
+        t = t.slice(0, -1);
+    }
+    return t;
+}
+
+function buildSectionTokenEntry(page, sec) {
+    const titleStr = String(page?.title ?? '');
+    const aliasesStr = (page?.aliases ?? []).join(' ');
+    const headingStr = String(sec.heading_path ?? '');
+    const bodyStr = String(sec.raw_body ?? '');
+    const titleTokens = tokenizeForMatch(titleStr).map(normalizeStemToken);
+    const aliasTokens = tokenizeForMatch(aliasesStr).map(normalizeStemToken);
+    const headingTokens = tokenizeForMatch(headingStr).map(normalizeStemToken);
+    const bodyTokens = tokenizeForMatch(bodyStr).map(normalizeStemToken);
+    return {
+        titleTokens,
+        aliasTokens,
+        headingTokens,
+        bodyTokens,
+        titleNorm: titleStr.normalize('NFC').toLowerCase(),
+        aliasesNorm: aliasesStr.normalize('NFC').toLowerCase(),
+        headingNorm: headingStr.normalize('NFC').toLowerCase(),
+        bodyNorm: bodyStr.normalize('NFC').toLowerCase(),
+        allStemSet: new Set([...titleTokens, ...aliasTokens, ...headingTokens, ...bodyTokens]),
+        haystack: `${titleStr} ${aliasesStr} ${headingStr} ${bodyStr}`.normalize('NFC').toLowerCase(),
+    };
+}
+
+function filterActiveTerms(terms, { isSmallCorpus = false } = {}) {
+    return terms.filter(t => (
+        (CJK_SCRIPT_RE.test(t) || t.length >= 2) &&
+        !ENGLISH_STOPWORDS.has(t) &&
+        (!isSmallCorpus || !SMALL_VAULT_CHITCHAT_TERMS.has(t))
+    ));
+}
+
+function countTermMatches(terms, page, sec, { isSmallCorpus = false, tokenEntry = null } = {}) {
+    const activeTerms = filterActiveTerms(terms, { isSmallCorpus });
+    if (activeTerms.length === 0) return 0;
+    const entry = tokenEntry ?? buildSectionTokenEntry(page, sec);
+    let matchedTerms = 0;
+    for (const term of activeTerms) {
+        if (CJK_SCRIPT_RE.test(term) || /\s/.test(term)) {
+            if (entry.haystack.includes(term)) matchedTerms += 1;
+        } else {
+            const stem = normalizeStemToken(term);
+            if (entry.allStemSet.has(stem) || entry.haystack.includes(term)) {
+                matchedTerms += 1;
+            }
+        }
+    }
+    return matchedTerms;
+}
+
+function countOccurrencesInField(tokens, normText, term, termStem, isCjk) {
+    if (isCjk) {
+        if (!normText || !term) return 0;
+        let count = 0;
+        let pos = 0;
+        while (true) {
+            const idx = normText.indexOf(term, pos);
+            if (idx === -1) break;
+            count += 1;
+            pos = idx + term.length;
+        }
+        return count;
+    }
+    let count = 0;
+    for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i] === termStem) count += 1;
+    }
+    return count;
+}
+
+function computeSmallVaultBm25Plus({ activeTerms, candidateEntry, corpusEntries, avgBodyLen }) {
+    const N = corpusEntries.length;
+    if (N <= 0 || activeTerms.length === 0 || !candidateEntry) return 0;
+    const k1 = 1.2;
+    const b = 0.75;
+    const delta = 0.8;
+    const safeAvgBodyLen = Math.max(1, avgBodyLen);
+    const bodyLen = candidateEntry.bodyTokens.length;
+    let totalScore = 0;
+
+    for (const term of activeTerms) {
+        const isCjk = CJK_SCRIPT_RE.test(term);
+        const termStem = isCjk ? term : normalizeStemToken(term);
+        let df = 0;
+        for (const entry of corpusEntries) {
+            const hit =
+                countOccurrencesInField(entry.titleTokens, entry.titleNorm, term, termStem, isCjk) > 0 ||
+                countOccurrencesInField(entry.aliasTokens, entry.aliasesNorm, term, termStem, isCjk) > 0 ||
+                countOccurrencesInField(entry.headingTokens, entry.headingNorm, term, termStem, isCjk) > 0 ||
+                countOccurrencesInField(entry.bodyTokens, entry.bodyNorm, term, termStem, isCjk) > 0;
+            if (hit) df += 1;
+        }
+        if (df === 0) continue;
+
+        const idf = Math.max(1.4, 1.6 * Math.log(1 + (N + 0.5) / (df + 0.5)));
+        const cTitle = countOccurrencesInField(candidateEntry.titleTokens, candidateEntry.titleNorm, term, termStem, isCjk);
+        const cAliases = countOccurrencesInField(candidateEntry.aliasTokens, candidateEntry.aliasesNorm, term, termStem, isCjk);
+        const cHeading = countOccurrencesInField(candidateEntry.headingTokens, candidateEntry.headingNorm, term, termStem, isCjk);
+        const cBody = countOccurrencesInField(candidateEntry.bodyTokens, candidateEntry.bodyNorm, term, termStem, isCjk);
+        const bm25Body = cBody > 0
+            ? (((k1 + 1) * cBody) / (k1 * (1 - b + b * (bodyLen / safeAvgBodyLen)) + cBody) + delta)
+            : 0;
+        const tfWeighted =
+            6.0 * Math.min(2, cTitle) +
+            5.0 * Math.min(2, cAliases) +
+            2.5 * Math.min(2, cHeading) +
+            1.0 * bm25Body;
+        if (tfWeighted > 0) {
+            totalScore += idf * tfWeighted;
+        }
+    }
+    return totalScore;
+}
+
+function buildGazetteerTermRegex(term) {
+    const clean = String(term ?? '').normalize('NFC').trim().replace(/[’']/g, "'");
+    if (!clean || CJK_SCRIPT_RE.test(clean) || clean.length < 3) {
+        return null;
+    }
+    if (clean.length === 3) {
+        return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(clean)}(?:'s)?(?![\\p{L}\\p{N}])`, 'u');
+    }
+    const m = clean.match(/^(.*?)([A-Za-z]{4,})$/);
+    if (m) {
+        const prefix = m[1];
+        const lastWord = m[2];
+        const variants = new Set([lastWord]);
+        const lw = lastWord.toLowerCase();
+        // Singular -> Plural
+        if (/[^aeiou]y$/i.test(lastWord)) {
+            variants.add(`${lastWord.slice(0, -1)}ies`);
+        } else if (/(?:ch|sh|x|z|ss)$/i.test(lastWord)) {
+            variants.add(`${lastWord}es`);
+        } else if (!/s$/i.test(lastWord)) {
+            variants.add(`${lastWord}s`);
+        }
+        // Plural -> Singular
+        if (lw.length >= 5 && lw.endsWith('ies')) {
+            variants.add(`${lastWord.slice(0, -3)}y`);
+        } else if (lw.length >= 6 && /(?:ch|sh|x|z|ss)es$/i.test(lw)) {
+            variants.add(lastWord.slice(0, -2));
+        } else if (lw.length >= 5 && lw.endsWith('s') && !/(?:ss|is|us|ous)$/i.test(lw)) {
+            variants.add(lastWord.slice(0, -1));
+        }
+        const sortedVariants = [...variants].sort((a, b) => b.length - a.length);
+        return new RegExp(
+            `(?<![\\p{L}\\p{N}])${escapeRegExp(prefix)}(?:${sortedVariants.map(escapeRegExp).join('|')})(?:'s|')?(?![\\p{L}\\p{N}])`,
+            'iu',
+        );
+    }
+    return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(clean)}(?:'s|')?(?![\\p{L}\\p{N}])`, 'iu');
+}
+
+function matchesGazetteerTerm(term, normalizedQuery) {
+    const clean = String(term ?? '').normalize('NFC').trim().replace(/[’']/g, "'");
+    if (!clean) return false;
+    if (CJK_SCRIPT_RE.test(clean)) {
+        return clean.length >= 2 && normalizedQuery.includes(clean);
+    }
+    if (clean.length < 3) return false;
+    const re = buildGazetteerTermRegex(clean);
+    return re ? re.test(normalizedQuery) : false;
+}
+
+function extractMeaningfulLeafHeading(headingPath, pageTitle) {
+    const parts = String(headingPath ?? '').split(' > ');
+    let leaf = String(parts[parts.length - 1] ?? '').normalize('NFC').replace(/[’']/g, "'").trim();
+    leaf = leaf.replace(/\s*\(Part\s+\d+\)\s*$/i, '').trim();
+    if (!leaf) return null;
+    const leafLower = leaf.toLowerCase();
+    const titleLower = String(pageTitle ?? '').normalize('NFC').replace(/[’']/g, "'").trim().toLowerCase();
+    if (leafLower === titleLower) return null;
+    if (GENERIC_STRUCTURAL_HEADINGS.has(leafLower)) return null;
+    if (CJK_SCRIPT_RE.test(leaf) ? leaf.length < 2 : leaf.length < 3) return null;
+    return leaf;
+}
 
 function sha256Hex(text) {
     return createHash('sha256').update(text, 'utf8').digest('hex');
@@ -371,6 +602,10 @@ export class ObsidianVaultIndex {
         this.db.exec('PRAGMA foreign_keys = ON;');
         this.db.exec('PRAGMA busy_timeout = 5000;');
 
+        this._initSchema();
+    }
+
+    _initSchema() {
         this.db.exec(`
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
@@ -381,17 +616,7 @@ export class ObsidianVaultIndex {
         const verRow = this.db.prepare('SELECT value FROM meta WHERE key = ?').get('schema_version');
         const needsSchemaMigration = !verRow || verRow.value !== SCHEMA_VERSION;
 
-        if (needsSchemaMigration) {
-            this.db.exec(`
-                DROP TRIGGER IF EXISTS trg_sections_ad;
-                DROP TABLE IF EXISTS sections_fts;
-                DROP TABLE IF EXISTS page_links;
-                DROP TABLE IF EXISTS sections;
-                DROP TABLE IF EXISTS pages;
-            `);
-        }
-
-        this.db.exec(`
+        const schemaDdl = `
             CREATE TABLE IF NOT EXISTS pages (
                 page_id TEXT PRIMARY KEY,
                 rel_path TEXT NOT NULL UNIQUE,
@@ -424,7 +649,7 @@ export class ObsidianVaultIndex {
                 aliases,
                 heading_path,
                 raw_body,
-                tokenize = 'unicode61'
+                tokenize = 'porter unicode61'
             );
 
             CREATE TRIGGER IF NOT EXISTS trg_sections_ad AFTER DELETE ON sections BEGIN
@@ -442,18 +667,27 @@ export class ObsidianVaultIndex {
             CREATE INDEX IF NOT EXISTS idx_sections_page ON sections(page_id);
             CREATE INDEX IF NOT EXISTS idx_links_to_target ON page_links(to_target_key);
             CREATE INDEX IF NOT EXISTS idx_pages_rag_enabled ON pages(rag_enabled);
-        `);
+        `;
 
         if (needsSchemaMigration) {
             this.db.exec('BEGIN IMMEDIATE;');
             try {
-                this._wipeAllTables();
+                this.db.exec(`
+                    DROP TRIGGER IF EXISTS trg_sections_ad;
+                    DROP TABLE IF EXISTS sections_fts;
+                    DROP TABLE IF EXISTS page_links;
+                    DROP TABLE IF EXISTS sections;
+                    DROP TABLE IF EXISTS pages;
+                `);
+                this.db.exec(schemaDdl);
                 this.db.prepare('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)').run('schema_version', SCHEMA_VERSION);
                 this.db.exec('COMMIT;');
             } catch (err) {
                 this.db.exec('ROLLBACK;');
                 throw err;
             }
+        } else {
+            this.db.exec(schemaDdl);
         }
     }
 
@@ -986,6 +1220,13 @@ export class ObsidianVaultIndex {
                 tokenEstimate: 0,
                 latencyMs: 0,
                 gatedOut: true,
+                telemetry: {
+                    topBm25: 0,
+                    topCosine: 0,
+                    gazetteerHits: 0,
+                    effectiveEmbedderMode: this.embedder.mode,
+                    embedderFallbackReason: this.embedder.fallbackReason ?? null,
+                },
             };
         }
 
@@ -1026,6 +1267,13 @@ export class ObsidianVaultIndex {
                 tokenEstimate: 0,
                 latencyMs: Number((performance.now() - t0).toFixed(2)),
                 gatedOut: true,
+                telemetry: {
+                    topBm25: 0,
+                    topCosine: 0,
+                    gazetteerHits: 0,
+                    effectiveEmbedderMode: this.embedder.mode,
+                    embedderFallbackReason: this.embedder.fallbackReason ?? null,
+                },
             };
         }
 
@@ -1040,6 +1288,10 @@ export class ObsidianVaultIndex {
             if (!sectionsByPage.has(sec.page_id)) sectionsByPage.set(sec.page_id, []);
             sectionsByPage.get(sec.page_id).push(sec);
         }
+
+        const totalAllowedPages = allowedPages.length;
+        const totalAllowedSections = allSections.length;
+        const isSmallCorpus = totalAllowedSections > 0 && totalAllowedSections < 8;
 
         // --- Signal B: SQLite FTS5 Sparse BM25 ---
         const { expressions: ftsExpressions, individualTerms: ftsIndividualTerms } = extractSearchTerms(cleanQuery);
@@ -1058,23 +1310,62 @@ export class ObsidianVaultIndex {
                 LIMIT 40
             `).all(ftsQuery);
 
-            let rank = 1;
+            let smallCorpusData = null;
+            const ensureSmallCorpusData = () => {
+                if (smallCorpusData) return smallCorpusData;
+                const entryBySecId = new Map();
+                const corpusEntries = [];
+                let totalBodyLen = 0;
+                for (const s of allSections) {
+                    const p = allowedById.get(s.page_id);
+                    const entry = buildSectionTokenEntry(p, s);
+                    entryBySecId.set(s.section_id, entry);
+                    corpusEntries.push(entry);
+                    totalBodyLen += entry.bodyTokens.length;
+                }
+                const avgBodyLen = Math.max(1, totalBodyLen / Math.max(1, corpusEntries.length));
+                const activeTerms = filterActiveTerms(ftsIndividualTerms, { isSmallCorpus: true });
+                smallCorpusData = { entryBySecId, corpusEntries, avgBodyLen, activeTerms };
+                return smallCorpusData;
+            };
+
+            const scoredFtsRows = [];
             for (const row of ftsRows) {
                 const sec = sectionsById.get(row.section_id);
                 if (!sec) continue;
-                const s = Number(row.score) || 0;
-                // Discard SQLite FTS5 epsilon-IDF noise (`~1e-6` when term DF >= 50%) before RRF!
-                if (s < 0.5) continue;
+                let s = Number(row.score) || 0;
+                if (s < 0.5) {
+                    // Discard SQLite FTS5 epsilon-IDF noise (`~1e-6` when term DF >= 50%) on normal/large corpora;
+                    // on small corpora (`< 8` sections), apply positive-IDF BM25+ smoothing with chitchat guard.
+                    if (!isSmallCorpus) continue;
+                    const data = ensureSmallCorpusData();
+                    const candidateEntry = data.entryBySecId.get(row.section_id);
+                    const smoothed = computeSmallVaultBm25Plus({
+                        activeTerms: data.activeTerms,
+                        candidateEntry,
+                        corpusEntries: data.corpusEntries,
+                        avgBodyLen: data.avgBodyLen,
+                    });
+                    s = Math.max(s, smoothed);
+                    if (s <= 0) continue;
+                }
+                scoredFtsRows.push({ sectionId: row.section_id, sec, score: s });
+            }
+
+            scoredFtsRows.sort((a, b) => (b.score - a.score) || (a.sec.section_ord - b.sec.section_ord));
+            let rank = 1;
+            for (const item of scoredFtsRows) {
+                const { sectionId, sec, score: s } = item;
                 if (s > topBm25) topBm25 = s;
-                ftsScoreBySection.set(row.section_id, s);
-                ftsRankBySection.set(row.section_id, rank++);
+                ftsScoreBySection.set(sectionId, s);
+                ftsRankBySection.set(sectionId, rank++);
 
                 const page = allowedById.get(sec.page_id);
-                const haystack = `${page?.title ?? ''} ${(page?.aliases ?? []).join(' ')} ${sec.heading_path} ${sec.raw_body}`.toLowerCase();
-                let matchedTerms = 0;
-                for (const term of ftsIndividualTerms) {
-                    if (haystack.includes(term)) matchedTerms += 1;
-                }
+                const tokenEntry = smallCorpusData?.entryBySecId.get(sectionId) ?? null;
+                const matchedTerms = countTermMatches(ftsIndividualTerms, page, sec, {
+                    isSmallCorpus,
+                    tokenEntry,
+                });
                 if (matchedTerms > topSectionMatchedTerms) {
                     topSectionMatchedTerms = matchedTerms;
                 }
@@ -1089,6 +1380,13 @@ export class ObsidianVaultIndex {
         if (this._closed || !this.db) {
             throw new Error('ObsidianVaultIndex is closed.');
         }
+
+        const effectiveEmbedderMode = (this.embedder.mode !== 'lexical' && !queryVec)
+            ? 'lexical'
+            : this.embedder.mode;
+        const embedderFallbackReason = (this.embedder.mode !== 'lexical' && !queryVec)
+            ? (this.embedder.fallbackReason ?? 'Embedding unavailable; fell back to lexical mode.')
+            : (this.embedder.fallbackReason ?? null);
 
         if (queryVec) {
             const scoredDense = [];
@@ -1109,7 +1407,7 @@ export class ObsidianVaultIndex {
             });
         }
 
-        // --- Signal A: Title & Alias Gazetteer Match (Section-Aware) ---
+        // --- Signal A: Title, Alias & Meaningful Heading Gazetteer Match (Section-Aware) ---
         const normalizedQuery = cleanQuery.normalize('NFC').replace(/[’']/g, "'");
         const gazetteerMatchedPages = [];
 
@@ -1121,19 +1419,9 @@ export class ObsidianVaultIndex {
 
             let bestMatchLen = 0;
             for (const term of candidates) {
-                if (CJK_SCRIPT_RE.test(term)) {
-                    if (normalizedQuery.includes(term)) {
-                        bestMatchLen = Math.max(bestMatchLen, term.length);
-                        break;
-                    }
-                } else {
-                    const escaped = escapeRegExp(term);
-                    const flags = term.length <= 3 ? 'u' : 'iu';
-                    const re = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?:'s)?(?![\\p{L}\\p{N}])`, flags);
-                    if (re.test(normalizedQuery)) {
-                        bestMatchLen = Math.max(bestMatchLen, term.length);
-                        break;
-                    }
+                if (matchesGazetteerTerm(term, normalizedQuery)) {
+                    bestMatchLen = Math.max(bestMatchLen, term.length);
+                    break;
                 }
             }
             if (bestMatchLen > 0) {
@@ -1178,16 +1466,83 @@ export class ObsidianVaultIndex {
             }
         }
 
+        // Map meaningful leaf section headings (for monolithic compendiums without pre-splitting).
+        const headingGroupsMap = new Map();
+        for (const page of allowedPages) {
+            const pageSecs = sectionsByPage.get(page.pageId) ?? [];
+            for (const sec of pageSecs) {
+                const leaf = extractMeaningfulLeafHeading(sec.heading_path, page.title);
+                if (!leaf) continue;
+                const groupKey = `${page.pageId}\0${leaf.toLowerCase()}`;
+                if (!headingGroupsMap.has(groupKey)) {
+                    headingGroupsMap.set(groupKey, { page, leaf, sections: [] });
+                }
+                headingGroupsMap.get(groupKey).sections.push(sec);
+            }
+        }
+
+        const gazetteerMatchedHeadingGroups = [];
+        for (const group of headingGroupsMap.values()) {
+            if (!matchesGazetteerTerm(group.leaf, normalizedQuery)) continue;
+            let maxFtsPlusDense = -Infinity;
+            let firstOrd = Infinity;
+            for (const sec of group.sections) {
+                const score = (ftsScoreBySection.get(sec.section_id) ?? 0) + (denseScoreBySection.get(sec.section_id) ?? 0) * 10;
+                if (score > maxFtsPlusDense) maxFtsPlusDense = score;
+                if (sec.section_ord < firstOrd) firstOrd = sec.section_ord;
+            }
+            gazetteerMatchedHeadingGroups.push({
+                ...group,
+                matchLen: group.leaf.length,
+                maxFtsPlusDense,
+                firstOrd,
+            });
+        }
+        gazetteerMatchedHeadingGroups.sort((a, b) =>
+            (b.matchLen - a.matchLen) ||
+            (b.maxFtsPlusDense - a.maxFtsPlusDense) ||
+            (a.firstOrd - b.firstOrd) ||
+            a.page.pageId.localeCompare(b.page.pageId) ||
+            a.leaf.localeCompare(b.leaf),
+        );
+
+        let nextRank = pageRank;
+        for (const group of gazetteerMatchedHeadingGroups) {
+            const groupRank = nextRank++;
+            const isSelfCard = characterMode === 'character' && activeCharPageId && group.page.pageId === activeCharPageId;
+            const selfMult = isSelfCard ? 0.45 : 1.0;
+
+            const groupSecs = group.sections.slice().sort((a, b) => {
+                const scoreA = (ftsScoreBySection.get(a.section_id) ?? 0) + (denseScoreBySection.get(a.section_id) ?? 0) * 10;
+                const scoreB = (ftsScoreBySection.get(b.section_id) ?? 0) + (denseScoreBySection.get(b.section_id) ?? 0) * 10;
+                if (Math.abs(scoreB - scoreA) > 1e-6) return scoreB - scoreA;
+                return a.section_ord - b.section_ord;
+            });
+
+            groupSecs.forEach((sec, idx) => {
+                const secRank = groupRank + idx;
+                const secBoost = idx === 0
+                    ? (1.45 * selfMult) / (safeRrfK + groupRank)
+                    : (0.45 * selfMult) / (safeRrfK + groupRank + idx);
+                if (!aliasBoostBySection.has(sec.section_id) || secBoost > aliasBoostBySection.get(sec.section_id)) {
+                    aliasBoostBySection.set(sec.section_id, secBoost);
+                    aliasRankBySection.set(sec.section_id, secRank);
+                }
+            });
+        }
+
+        const totalGazetteerHits = gazetteerMatchedPages.length + gazetteerMatchedHeadingGroups.length;
+
         // --- Zero-Noise Chitchat Gate ---
         const isLexicalMode = this.embedder.mode === 'lexical' || !queryVec;
         const hasStrongSignal = isLexicalMode
             ? (
-                gazetteerMatchedPages.length > 0 ||
+                totalGazetteerHits > 0 ||
                 (topSectionMatchedTerms >= 2 && topBm25 >= 3.5) ||
                 topBm25 >= 6.0
             )
             : (
-                gazetteerMatchedPages.length > 0 ||
+                totalGazetteerHits > 0 ||
                 topCosine >= 0.36 ||
                 (topBm25 >= 2.2 && topCosine >= 0.26)
             );
@@ -1200,7 +1555,13 @@ export class ObsidianVaultIndex {
                 tokenEstimate: 0,
                 latencyMs: Number((performance.now() - t0).toFixed(2)),
                 gatedOut: true,
-                telemetry: { topBm25, topCosine, gazetteerHits: 0 },
+                telemetry: {
+                    topBm25: Math.max(0, Number(topBm25.toFixed(3))),
+                    topCosine: Math.max(0, Number(topCosine.toFixed(4))),
+                    gazetteerHits: 0,
+                    effectiveEmbedderMode,
+                    embedderFallbackReason,
+                },
             };
         }
 
@@ -1259,6 +1620,9 @@ export class ObsidianVaultIndex {
             trimSingleHitToBudget(item, safeBudget, h => h.page.pageId);
 
         // --- Pass 1: Primary Sections (Exact Incremental Budget Check) ---
+        const effectiveMaxPrimary = safeBudget > 600
+            ? Math.max(safeMaxPrimary, Math.min(12, Math.floor(safeBudget / 280)))
+            : safeMaxPrimary;
         const reservedHopBudget = safeExpandHops > 0 ? Math.min(90, Math.floor(safeBudget * 0.20)) : 0;
         const primaryCap = Math.max(0, safeBudget - reservedHopBudget);
 
@@ -1267,10 +1631,15 @@ export class ObsidianVaultIndex {
         const perPageSectionCount = new Map();
 
         for (let i = 0; i < fused.length; i++) {
-            if (selectedHits.length >= safeMaxPrimary) break;
+            if (selectedHits.length >= effectiveMaxPrimary) break;
             const item = fused[i];
             const isSelfCard = characterMode === 'character' && activeCharPageId && item.page.pageId === activeCharPageId;
-            const maxPerPage = isSelfCard ? 1 : 2;
+            const pageSectionCount = (sectionsByPage.get(item.page.pageId) ?? []).length;
+            const maxPerPage = isSelfCard
+                ? 1
+                : (pageSectionCount >= 8 || totalAllowedPages <= 2)
+                    ? effectiveMaxPrimary
+                    : 2;
             const pageCount = perPageSectionCount.get(item.page.pageId) ?? 0;
             if (pageCount >= maxPerPage) continue;
 
@@ -1372,11 +1741,16 @@ export class ObsidianVaultIndex {
 
         // --- Pass 3: Reclaim unused `reservedHopBudget` for remaining primary candidates ---
         for (let i = 0; i < fused.length; i++) {
-            if (selectedHits.length >= safeMaxPrimary) break;
+            if (selectedHits.length >= effectiveMaxPrimary) break;
             if (selectedIndices.has(i)) continue;
             const item = fused[i];
             const isSelfCard = characterMode === 'character' && activeCharPageId && item.page.pageId === activeCharPageId;
-            const maxPerPage = isSelfCard ? 1 : 2;
+            const pageSectionCount = (sectionsByPage.get(item.page.pageId) ?? []).length;
+            const maxPerPage = isSelfCard
+                ? 1
+                : (pageSectionCount >= 8 || totalAllowedPages <= 2)
+                    ? effectiveMaxPrimary
+                    : 2;
             const pageCount = perPageSectionCount.get(item.page.pageId) ?? 0;
             if (pageCount >= maxPerPage) continue;
 
@@ -1390,12 +1764,13 @@ export class ObsidianVaultIndex {
 
         const injectedPrompt = clampPromptToBudget(renderPrompt(selectedHits, neighborSummaries), safeBudget);
         const finalTokens = estimateTokens(injectedPrompt);
+        const gatedOut = selectedHits.length === 0;
 
         return {
             injectedPrompt,
             tokenEstimate: finalTokens,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
-            gatedOut: selectedHits.length === 0,
+            gatedOut,
             hits: selectedHits.map(h => ({
                 sectionId: h.section.section_id,
                 pageId: h.page.pageId,
@@ -1410,9 +1785,11 @@ export class ObsidianVaultIndex {
             })),
             neighborSummaries,
             telemetry: {
-                topBm25: Number(topBm25.toFixed(3)),
-                topCosine: Number(topCosine.toFixed(4)),
-                gazetteerHits: gazetteerMatchedPages.length,
+                topBm25: Math.max(0, Number(topBm25.toFixed(3))),
+                topCosine: Math.max(0, Number(topCosine.toFixed(4))),
+                gazetteerHits: gatedOut ? 0 : totalGazetteerHits,
+                effectiveEmbedderMode,
+                embedderFallbackReason,
             },
         };
     }
@@ -1477,6 +1854,7 @@ export async function queryVaultsUnified({
     const rawLatest = String(latestTurnText || queryText || '').normalize('NFC').trim();
     const rawPrior = latestTurnText ? String(priorContextText || '').normalize('NFC').trim() : '';
     if (dedupedTiers.length === 0 || !rawLatest) {
+        const firstEmbedder = dedupedTiers[0]?.index?.embedder ?? null;
         return {
             injectedPrompt: '',
             hits: [],
@@ -1484,7 +1862,13 @@ export async function queryVaultsUnified({
             tokenEstimate: 0,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
             gatedOut: true,
-            telemetry: { topBm25: 0, topCosine: 0, gazetteerHits: 0 },
+            telemetry: {
+                topBm25: 0,
+                topCosine: 0,
+                gazetteerHits: 0,
+                effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
+                embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
+            },
         };
     }
 
@@ -1634,6 +2018,7 @@ export async function queryVaultsUnified({
     }
 
     if (allAllowedPageRecs.length === 0) {
+        const firstEmbedder = dedupedTiers[0]?.index?.embedder ?? null;
         return {
             injectedPrompt: '',
             hits: [],
@@ -1641,7 +2026,13 @@ export async function queryVaultsUnified({
             tokenEstimate: 0,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
             gatedOut: true,
-            telemetry: { topBm25: 0, topCosine: 0, gazetteerHits: 0 },
+            telemetry: {
+                topBm25: 0,
+                topCosine: 0,
+                gazetteerHits: 0,
+                effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
+                embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
+            },
         };
     }
 
@@ -1703,6 +2094,8 @@ export async function queryVaultsUnified({
         sectionsByTier.set(ts.tIdx, tierSecs);
     }
 
+    const totalAllowedPages = allAllowedPageRecs.length;
+
     // --- Signal B: Pooled SQLite FTS5 Sparse BM25 ---
     const { expressions: ftsExpressions, individualTerms: ftsIndividualTerms } = extractSearchTerms(cleanQuery);
     const ftsQuery = ftsExpressions.join(' OR ');
@@ -1713,7 +2106,28 @@ export async function queryVaultsUnified({
 
     if (ftsQuery) {
         const pooledFts = [];
+        const smallTierDataByIdx = new Map();
+        const getSmallTierData = (tIdx, tierSections) => {
+            if (smallTierDataByIdx.has(tIdx)) return smallTierDataByIdx.get(tIdx);
+            const entryByQSecId = new Map();
+            const corpusEntries = [];
+            let totalBodyLen = 0;
+            for (const sr of tierSections) {
+                const entry = buildSectionTokenEntry(sr.page, sr.sec);
+                entryByQSecId.set(sr.qSecId, entry);
+                corpusEntries.push(entry);
+                totalBodyLen += entry.bodyTokens.length;
+            }
+            const avgBodyLen = Math.max(1, totalBodyLen / Math.max(1, corpusEntries.length));
+            const activeTerms = filterActiveTerms(ftsIndividualTerms, { isSmallCorpus: true });
+            const data = { entryByQSecId, corpusEntries, avgBodyLen, activeTerms };
+            smallTierDataByIdx.set(tIdx, data);
+            return data;
+        };
+
         for (const ts of tierStates) {
+            const tierSections = sectionsByTier.get(ts.tIdx) ?? [];
+            const isSmallTier = tierSections.length > 0 && tierSections.length < 8;
             const ftsRows = ts.tierEntry.index.db.prepare(`
                 SELECT section_id, (-bm25(sections_fts, 6.0, 5.0, 2.5, 1.0)) AS score
                 FROM sections_fts
@@ -1725,9 +2139,21 @@ export async function queryVaultsUnified({
                 const qSecId = `${ts.tIdx}::${row.section_id}`;
                 const secRec = sectionsById.get(qSecId);
                 if (!secRec) continue;
-                const s = Number(row.score) || 0;
-                if (s < 0.5) continue;
-                pooledFts.push({ qSecId, secRec, score: s, tIdx: ts.tIdx });
+                let s = Number(row.score) || 0;
+                if (s < 0.5) {
+                    if (!isSmallTier) continue;
+                    const data = getSmallTierData(ts.tIdx, tierSections);
+                    const candidateEntry = data.entryByQSecId.get(qSecId);
+                    const smoothed = computeSmallVaultBm25Plus({
+                        activeTerms: data.activeTerms,
+                        candidateEntry,
+                        corpusEntries: data.corpusEntries,
+                        avgBodyLen: data.avgBodyLen,
+                    });
+                    s = Math.max(s, smoothed);
+                    if (s <= 0) continue;
+                }
+                pooledFts.push({ qSecId, secRec, score: s, tIdx: ts.tIdx, isSmallTier });
             }
         }
         pooledFts.sort((a, b) => (b.score - a.score) || (a.tIdx - b.tIdx));
@@ -1737,11 +2163,11 @@ export async function queryVaultsUnified({
             ftsRankBySection.set(item.qSecId, idx + 1);
 
             const { page, sec } = item.secRec;
-            const haystack = `${page.title} ${page.aliases.join(' ')} ${sec.heading_path} ${sec.raw_body}`.toLowerCase();
-            let matchedTerms = 0;
-            for (const term of ftsIndividualTerms) {
-                if (haystack.includes(term)) matchedTerms += 1;
-            }
+            const tokenEntry = smallTierDataByIdx.get(item.tIdx)?.entryByQSecId.get(item.qSecId) ?? null;
+            const matchedTerms = countTermMatches(ftsIndividualTerms, page, sec, {
+                isSmallCorpus: item.isSmallTier,
+                tokenEntry,
+            });
             if (matchedTerms > topSectionMatchedTerms) {
                 topSectionMatchedTerms = matchedTerms;
             }
@@ -1791,7 +2217,20 @@ export async function queryVaultsUnified({
         denseRankBySection.set(item.qSecId, idx + 1);
     });
 
-    // --- Signal A: Title & Alias Gazetteer Match (Section-Aware) ---
+    const isLexicalMode = !anyQueryVec;
+    const fallbackReasons = [...new Set(
+        tierStates.map(ts => ts.tierEntry.index.embedder.fallbackReason).filter(Boolean),
+    )];
+    const anyNonLexicalTier = tierStates.some(ts => ts.tierEntry.index.embedder.mode !== 'lexical');
+    const firstVecTier = tierStates.find(ts => Boolean(queryVecByEmbedderId.get(ts.tierEntry.index.embedder.id)));
+    const effectiveEmbedderMode = isLexicalMode
+        ? 'lexical'
+        : (firstVecTier?.tierEntry.index.embedder.mode ?? 'transformers');
+    const embedderFallbackReason = fallbackReasons.length > 0
+        ? fallbackReasons.join('; ')
+        : (isLexicalMode && anyNonLexicalTier ? 'Embedding unavailable; fell back to lexical mode.' : null);
+
+    // --- Signal A: Title, Alias & Meaningful Heading Gazetteer Match (Section-Aware) ---
     const normalizedQuery = cleanQuery.normalize('NFC').replace(/[’']/g, "'");
     const gazetteerMatchedPages = [];
 
@@ -1804,19 +2243,9 @@ export async function queryVaultsUnified({
 
         let bestMatchLen = 0;
         for (const term of candidates) {
-            if (CJK_SCRIPT_RE.test(term)) {
-                if (normalizedQuery.includes(term)) {
-                    bestMatchLen = Math.max(bestMatchLen, term.length);
-                    break;
-                }
-            } else {
-                const escaped = escapeRegExp(term);
-                const flags = term.length <= 3 ? 'u' : 'iu';
-                const re = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?:'s)?(?![\\p{L}\\p{N}])`, flags);
-                if (re.test(normalizedQuery)) {
-                    bestMatchLen = Math.max(bestMatchLen, term.length);
-                    break;
-                }
+            if (matchesGazetteerTerm(term, normalizedQuery)) {
+                bestMatchLen = Math.max(bestMatchLen, term.length);
+                break;
             }
         }
         if (bestMatchLen > 0) {
@@ -1858,16 +2287,83 @@ export async function queryVaultsUnified({
         }
     }
 
+    // Map meaningful leaf section headings (for monolithic compendiums without pre-splitting).
+    const headingGroupsMap = new Map();
+    for (const pageRec of allAllowedPageRecs) {
+        const pageSecs = sectionsByPage.get(pageRec.qPageId) ?? [];
+        for (const secRec of pageSecs) {
+            const leaf = extractMeaningfulLeafHeading(secRec.sec.heading_path, pageRec.page.title);
+            if (!leaf) continue;
+            const groupKey = `${pageRec.qPageId}\0${leaf.toLowerCase()}`;
+            if (!headingGroupsMap.has(groupKey)) {
+                headingGroupsMap.set(groupKey, { pageRec, leaf, sections: [] });
+            }
+            headingGroupsMap.get(groupKey).sections.push(secRec);
+        }
+    }
+
+    const gazetteerMatchedHeadingGroups = [];
+    for (const group of headingGroupsMap.values()) {
+        if (!matchesGazetteerTerm(group.leaf, normalizedQuery)) continue;
+        let maxFtsPlusDense = -Infinity;
+        let firstOrd = Infinity;
+        for (const secRec of group.sections) {
+            const score = (ftsScoreBySection.get(secRec.qSecId) ?? 0) + (denseScoreBySection.get(secRec.qSecId) ?? 0) * 10;
+            if (score > maxFtsPlusDense) maxFtsPlusDense = score;
+            if (secRec.sec.section_ord < firstOrd) firstOrd = secRec.sec.section_ord;
+        }
+        gazetteerMatchedHeadingGroups.push({
+            ...group,
+            matchLen: group.leaf.length,
+            maxFtsPlusDense,
+            firstOrd,
+        });
+    }
+    gazetteerMatchedHeadingGroups.sort((a, b) =>
+        (b.matchLen - a.matchLen) ||
+        (b.maxFtsPlusDense - a.maxFtsPlusDense) ||
+        (a.firstOrd - b.firstOrd) ||
+        (a.pageRec.tIdx - b.pageRec.tIdx) ||
+        a.pageRec.qPageId.localeCompare(b.pageRec.qPageId) ||
+        a.leaf.localeCompare(b.leaf),
+    );
+
+    let nextRank = pageRank;
+    for (const group of gazetteerMatchedHeadingGroups) {
+        const groupRank = nextRank++;
+        const isSelfCard = characterMode === 'character' && activeCharQPageIds.has(group.pageRec.qPageId);
+        const selfMult = isSelfCard ? 0.45 : 1.0;
+
+        const groupSecs = group.sections.slice().sort((a, b) => {
+            const scoreA = (ftsScoreBySection.get(a.qSecId) ?? 0) + (denseScoreBySection.get(a.qSecId) ?? 0) * 10;
+            const scoreB = (ftsScoreBySection.get(b.qSecId) ?? 0) + (denseScoreBySection.get(b.qSecId) ?? 0) * 10;
+            if (Math.abs(scoreB - scoreA) > 1e-6) return scoreB - scoreA;
+            return a.sec.section_ord - b.sec.section_ord;
+        });
+
+        groupSecs.forEach((secRec, idx) => {
+            const secRank = groupRank + idx;
+            const secBoost = idx === 0
+                ? (1.45 * selfMult) / (safeRrfK + groupRank)
+                : (0.45 * selfMult) / (safeRrfK + groupRank + idx);
+            if (!aliasBoostBySection.has(secRec.qSecId) || secBoost > aliasBoostBySection.get(secRec.qSecId)) {
+                aliasBoostBySection.set(secRec.qSecId, secBoost);
+                aliasRankBySection.set(secRec.qSecId, secRank);
+            }
+        });
+    }
+
+    const totalGazetteerHits = gazetteerMatchedPages.length + gazetteerMatchedHeadingGroups.length;
+
     // --- Zero-Noise Chitchat Gate ---
-    const isLexicalMode = !anyQueryVec;
     const hasStrongSignal = isLexicalMode
         ? (
-            gazetteerMatchedPages.length > 0 ||
+            totalGazetteerHits > 0 ||
             (topSectionMatchedTerms >= 2 && topBm25 >= 3.5) ||
             topBm25 >= 6.0
         )
         : (
-            gazetteerMatchedPages.length > 0 ||
+            totalGazetteerHits > 0 ||
             topCosine >= 0.36 ||
             (topBm25 >= 2.2 && topCosine >= 0.26)
         );
@@ -1880,7 +2376,13 @@ export async function queryVaultsUnified({
             tokenEstimate: 0,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
             gatedOut: true,
-            telemetry: { topBm25, topCosine, gazetteerHits: 0 },
+            telemetry: {
+                topBm25: Math.max(0, Number(topBm25.toFixed(3))),
+                topCosine: Math.max(0, Number(topCosine.toFixed(4))),
+                gazetteerHits: 0,
+                effectiveEmbedderMode,
+                embedderFallbackReason,
+            },
         };
     }
 
@@ -1940,6 +2442,9 @@ export async function queryVaultsUnified({
         trimSingleHitToBudget(item, safeBudget, h => h.qPageId);
 
     // --- Pass 1: Primary Sections (Single Shared Token Budget) ---
+    const effectiveMaxPrimary = safeBudget > 600
+        ? Math.max(safeMaxPrimary, Math.min(12, Math.floor(safeBudget / 280)))
+        : safeMaxPrimary;
     const reservedHopBudget = safeExpandHops > 0 ? Math.min(90, Math.floor(safeBudget * 0.20)) : 0;
     const primaryCap = Math.max(0, safeBudget - reservedHopBudget);
 
@@ -1948,10 +2453,15 @@ export async function queryVaultsUnified({
     const perPageSectionCount = new Map();
 
     for (let i = 0; i < fused.length; i++) {
-        if (selectedHits.length >= safeMaxPrimary) break;
+        if (selectedHits.length >= effectiveMaxPrimary) break;
         const item = fused[i];
         const isSelfCard = characterMode === 'character' && activeCharQPageIds.has(item.qPageId);
-        const maxPerPage = isSelfCard ? 1 : 2;
+        const pageSectionCount = (sectionsByPage.get(item.qPageId) ?? []).length;
+        const maxPerPage = isSelfCard
+            ? 1
+            : (pageSectionCount >= 8 || totalAllowedPages <= 2)
+                ? effectiveMaxPrimary
+                : 2;
         const pageCount = perPageSectionCount.get(item.qPageId) ?? 0;
         if (pageCount >= maxPerPage) continue;
 
@@ -2059,11 +2569,16 @@ export async function queryVaultsUnified({
 
     // --- Pass 3: Reclaim unused `reservedHopBudget` for remaining primary candidates ---
     for (let i = 0; i < fused.length; i++) {
-        if (selectedHits.length >= safeMaxPrimary) break;
+        if (selectedHits.length >= effectiveMaxPrimary) break;
         if (selectedIndices.has(i)) continue;
         const item = fused[i];
         const isSelfCard = characterMode === 'character' && activeCharQPageIds.has(item.qPageId);
-        const maxPerPage = isSelfCard ? 1 : 2;
+        const pageSectionCount = (sectionsByPage.get(item.qPageId) ?? []).length;
+        const maxPerPage = isSelfCard
+            ? 1
+            : (pageSectionCount >= 8 || totalAllowedPages <= 2)
+                ? effectiveMaxPrimary
+                : 2;
         const pageCount = perPageSectionCount.get(item.qPageId) ?? 0;
         if (pageCount >= maxPerPage) continue;
 
@@ -2077,12 +2592,13 @@ export async function queryVaultsUnified({
 
     const injectedPrompt = clampPromptToBudget(renderPrompt(selectedHits, neighborSummaries), safeBudget);
     const finalTokens = estimateTokens(injectedPrompt);
+    const gatedOut = selectedHits.length === 0;
 
     return {
         injectedPrompt,
         tokenEstimate: finalTokens,
         latencyMs: Number((performance.now() - t0).toFixed(2)),
-        gatedOut: selectedHits.length === 0,
+        gatedOut,
         hits: selectedHits.map(h => ({
             sectionId: h.section.section_id,
             pageId: h.page.pageId,
@@ -2099,9 +2615,11 @@ export async function queryVaultsUnified({
         })),
         neighborSummaries,
         telemetry: {
-            topBm25: Number(topBm25.toFixed(3)),
-            topCosine: Number(topCosine.toFixed(4)),
-            gazetteerHits: gazetteerMatchedPages.length,
+            topBm25: Math.max(0, Number(topBm25.toFixed(3))),
+            topCosine: Math.max(0, Number(topCosine.toFixed(4))),
+            gazetteerHits: gatedOut ? 0 : totalGazetteerHits,
+            effectiveEmbedderMode,
+            embedderFallbackReason,
         },
     };
 }

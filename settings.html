@@ -1,158 +1,270 @@
 <div class="st-vault-rag-settings">
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>RavenVault (v1.2)</b>
+            <b>RavenVault (v1.3)</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
-            <div class="flex-container flexFlowColumn gap5px">
-                <label class="checkbox_label" for="st_vault_rag_enabled">
-                    <input id="st_vault_rag_enabled" type="checkbox" />
-                    <span>Enable RavenVault (Passive Obsidian Wiki-RAG)</span>
-                </label>
-
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_vault_id" class="flex1">Global Vault:</label>
-                    <select id="st_vault_rag_vault_id" class="text_pole flex2"></select>
-                    <div id="st_vault_rag_sync_btn" class="menu_button" title="Sync Active Target Vault">
-                        <i class="fa-solid fa-arrows-rotate"></i>
+            <div class="flex-container flexFlowColumn gap5px st-vault-rag-drawer-body">
+                <!-- Disconnected State: Friendly 3-Step Server Plugin Setup Walkthrough -->
+                <div id="st_vault_rag_setup_walkthrough" class="st-vault-rag-card st-vault-rag-walkthrough" hidden>
+                    <div class="st-vault-rag-walkthrough-header">
+                        <i class="fa-solid fa-feather-pointed st-vault-rag-walkthrough-icon" aria-hidden="true"></i>
+                        <div class="st-vault-rag-walkthrough-heading">
+                            <div class="st-vault-rag-walkthrough-title">Finish Setting Up RavenVault</div>
+                            <small class="st-vault-rag-hint">
+                                Browser UI is installed! Enable the companion Server Plugin so RavenVault can index your Markdown notes locally.
+                            </small>
+                        </div>
                     </div>
-                    <div id="st_vault_rag_manage_btn" class="menu_button" title="Manage Vaults &amp; Notes">
-                        <i class="fa-solid fa-folder-tree"></i>
-                    </div>
-                </div>
 
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label id="st_vault_rag_scope_label" for="st_vault_rag_scope_vault_id" class="flex1">Character Vault:</label>
-                    <select id="st_vault_rag_scope_vault_id" class="text_pole flex2"></select>
-                </div>
+                    <ol class="st-vault-rag-walkthrough-steps">
+                        <li class="st-vault-rag-walkthrough-step">
+                            <div class="st-vault-rag-walkthrough-step-label">
+                                <b>1. Install the Server Plugin</b>
+                                <span class="st-vault-rag-hint">(from your SillyTavern root folder)</span>
+                            </div>
+                            <div class="st-vault-rag-code-row">
+                                <code class="st-vault-rag-code-snippet">node plugins.js install https://github.com/cremefriache/RavenVault.git</code>
+                                <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-copy-text="node plugins.js install https://github.com/cremefriache/RavenVault.git" title="Copy plugin install command">Copy</button>
+                            </div>
+                        </li>
+                        <li class="st-vault-rag-walkthrough-step">
+                            <div class="st-vault-rag-walkthrough-step-label">
+                                <b>2. Enable Server Plugins</b>
+                                <span class="st-vault-rag-hint">(in <code>SillyTavern/config.yaml</code>)</span>
+                            </div>
+                            <div class="st-vault-rag-code-row">
+                                <code class="st-vault-rag-code-snippet">enableServerPlugins: true</code>
+                                <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-copy-text="enableServerPlugins: true" title="Copy config.yaml setting">Copy</button>
+                            </div>
+                        </li>
+                        <li class="st-vault-rag-walkthrough-step">
+                            <div class="st-vault-rag-walkthrough-step-label">
+                                <b>3. Restart SillyTavern</b>
+                                <span class="st-vault-rag-hint">(requires <code>Node.js v22.5+</code>)</span>
+                            </div>
+                            <small class="st-vault-rag-hint">
+                                Restart <code>node server.js</code>, then click <b>Check Connection</b> below to unlock RavenVault.
+                            </small>
+                        </li>
+                    </ol>
 
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_chat_vault_id" class="flex1">Chat Override:</label>
-                    <select id="st_vault_rag_chat_vault_id" class="text_pole flex2"></select>
-                </div>
+                    <small id="st_vault_rag_setup_status" class="st-vault-rag-status is-warning" role="status" aria-live="polite">
+                        Server Plugin not detected yet. Complete the 3 steps above and click Check Connection.
+                    </small>
 
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_mode" class="flex1">Epistemic Scope Mode:</label>
-                    <select id="st_vault_rag_mode" class="text_pole flex2">
-                        <option value="character">1-on-1 Character (Filter known_by)</option>
-                        <option value="world_narrator">World / Setting Narrator</option>
-                    </select>
-                </div>
-
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_embedder_mode" class="flex1">Embedding Provider:</label>
-                    <select id="st_vault_rag_embedder_mode" class="text_pole flex2">
-                        <option value="transformers">Local CPU ONNX (Xenova/all-mpnet-base-v2)</option>
-                        <option value="lexical">Lexical Only (0-Model Instant FTS5 + Gazetteer)</option>
-                        <option value="openai">OpenAI-Compatible /v1/embeddings</option>
-                    </select>
-                </div>
-
-                <div id="st_vault_rag_openai_embedder_box" class="st-vault-rag-subpanel flex-container flexFlowColumn gap5px" hidden>
-                    <div class="flex-container alignItemsCenter gap5px">
-                        <label for="st_vault_rag_embedder_api_url" class="flex1">Endpoint URL:</label>
-                        <input id="st_vault_rag_embedder_api_url" type="text" class="text_pole flex2" placeholder="http://127.0.0.1:11434/v1" />
-                    </div>
-                    <div class="flex-container alignItemsCenter gap5px">
-                        <label for="st_vault_rag_embedder_model" class="flex1">Model ID:</label>
-                        <input id="st_vault_rag_embedder_model" type="text" class="text_pole flex2" placeholder="nomic-embed-text" />
-                    </div>
-                    <div class="flex-container alignItemsCenter gap5px">
-                        <label for="st_vault_rag_embedder_secret_key" class="flex1">ST Secret Key:</label>
-                        <select id="st_vault_rag_embedder_secret_key" class="text_pole flex2">
-                            <option value="">None (Local)</option>
-                            <option value="api_key_openai">OpenAI Key</option>
-                            <option value="api_key_openrouter">OpenRouter Key</option>
-                            <option value="api_key_custom">Custom Key</option>
-                        </select>
-                    </div>
-                    <div class="flex-container gap5px">
-                        <button id="st_vault_rag_test_embedder_btn" type="button" class="menu_button flex1 textAlignCenter">
-                            <i class="fa-solid fa-plug-circle-check"></i> Test Embedder
+                    <div class="st-vault-rag-action-row">
+                        <button id="st_vault_rag_recheck_btn" type="button" class="menu_button st-vault-rag-primary-btn" title="Check if the RavenVault Server Plugin is now online">
+                            <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
+                            <span>Check Connection</span>
                         </button>
                     </div>
                 </div>
 
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_budget" class="flex1">Max Token Budget:</label>
-                    <input id="st_vault_rag_budget" type="number" class="text_pole widthUnset flex1" min="80" max="2500" step="25" />
-                </div>
-
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_query_msgs" class="flex1">Query Turn Window:</label>
-                    <input id="st_vault_rag_query_msgs" type="number" class="text_pole widthUnset flex1" min="1" max="10" step="1" />
-                </div>
-
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_position" class="flex1">Injection Position:</label>
-                    <select id="st_vault_rag_position" class="text_pole flex2">
-                        <option value="1">In-Chat @ Depth (KV-Cache Safe)</option>
-                        <option value="2">Before Main Prompt</option>
-                        <option value="0">After Main Prompt</option>
-                    </select>
-                </div>
-
-                <small id="st_vault_rag_kv_warning" class="st-vault-rag-kv-warning" hidden>
-                    Heads up: placing dynamic lore Before/After Main Prompt shifts the prefix and invalidates prompt KV-caching across turns.
-                </small>
-
-                <div class="flex-container alignItemsCenter gap5px">
-                    <label for="st_vault_rag_depth" class="flex1">In-Chat Depth &amp; Role:</label>
-                    <input id="st_vault_rag_depth" type="number" class="text_pole widthUnset flex1" min="0" max="20" step="1" />
-                    <select id="st_vault_rag_role" class="text_pole flex1">
-                        <option value="1">User (Gemma/Qwen Safe)</option>
-                        <option value="0">System</option>
-                    </select>
-                </div>
-
-                <label class="checkbox_label" for="st_vault_rag_expand_hops">
-                    <input id="st_vault_rag_expand_hops" type="checkbox" />
-                    <span>1-Hop [[wikilink]] Connected Entity Expansion</span>
-                </label>
-
-                <label class="checkbox_label" for="st_vault_rag_scan_wi">
-                    <input id="st_vault_rag_scan_wi" type="checkbox" />
-                    <span>Scan retrieved lore for World Info triggers</span>
-                </label>
-
-                <div class="flex-container flexFlowColumn gap5px">
-                    <label for="st_vault_rag_template">Prompt Wrapper Template (<code>{{text}}</code>):</label>
-                    <textarea id="st_vault_rag_template" class="text_pole st-vault-rag-template" rows="2" placeholder="{{text}}"></textarea>
-                </div>
-
-                <div class="flex-container gap5px">
-                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_import_md">
-                        <i class="fa-solid fa-file-import"></i> Import .md Notes
+                <div id="st_vault_rag_connected_view" class="flex-container flexFlowColumn gap5px">
+                <!-- Chunk 1: Master Toggle & Live Status -->
+                <div class="st-vault-rag-card">
+                    <label class="checkbox_label st-vault-rag-master-toggle" for="st_vault_rag_enabled" title="Automatically pulls relevant Markdown notes into chat without changing your chat history.">
+                        <input id="st_vault_rag_enabled" type="checkbox" />
+                        <span>Enable RavenVault</span>
                     </label>
-                    <input id="st_vault_rag_import_md" type="file" accept=".md,.markdown" multiple hidden />
-
-                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_import_folder">
-                        <i class="fa-solid fa-folder-open"></i> Import Obsidian Folder
-                    </label>
-                    <input id="st_vault_rag_import_folder" type="file" webkitdirectory directory multiple hidden />
+                    <small class="st-vault-rag-hint">
+                        Automatically pulls relevant Markdown notes into chat without changing your chat history.
+                    </small>
+                    <div id="st_vault_rag_target_indicator" class="st-vault-rag-target-indicator" role="status" aria-live="polite">
+                        Active tiers: Global (default) &middot; Importing into: default
+                    </div>
+                    <small id="st_vault_rag_status_line" class="st-vault-rag-status" role="status" aria-live="polite">
+                        Vault status: checking...
+                    </small>
                 </div>
 
-                <div class="flex-container gap5px">
-                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_import_lorebook">
-                        <i class="fa-solid fa-book"></i> Import Lorebook .json
-                    </label>
-                    <input id="st_vault_rag_import_lorebook" type="file" accept=".json" hidden />
+                <!-- Chunk 2: 3-Tier Vault Scopes -->
+                <div class="st-vault-rag-card">
+                    <div class="st-vault-rag-card-title">Active Vault Scopes</div>
+                    <div class="st-vault-rag-field-row" title="Shared worldbuilding vault used across all characters and chats.">
+                        <label for="st_vault_rag_vault_id" class="st-vault-rag-field-label">Global Vault:</label>
+                        <select id="st_vault_rag_vault_id" class="text_pole st-vault-rag-field-control"></select>
+                    </div>
 
-                    <div id="st_vault_rag_import_active_wi" class="menu_button flex1 textAlignCenter" title="Import Active Character's Bound World Info or Character Book">
-                        <i class="fa-solid fa-book-atlas"></i> Import Bound WI
+                    <div class="st-vault-rag-field-row" title="Dedicated vault for the active character or group chat. Overrides Global on matching entries.">
+                        <label id="st_vault_rag_scope_label" for="st_vault_rag_scope_vault_id" class="st-vault-rag-field-label">Character Vault:</label>
+                        <select id="st_vault_rag_scope_vault_id" class="text_pole st-vault-rag-field-control"></select>
+                    </div>
+                    <small id="st_vault_rag_scope_hint" class="st-vault-rag-hint" hidden>
+                        Open a character or group chat to bind a dedicated vault.
+                    </small>
+
+                    <div class="st-vault-rag-field-row" title="Optional vault used only in this chat session (highest priority).">
+                        <label for="st_vault_rag_chat_vault_id" class="st-vault-rag-field-label">Chat Override:</label>
+                        <select id="st_vault_rag_chat_vault_id" class="text_pole st-vault-rag-field-control"></select>
                     </div>
                 </div>
 
-                <div class="flex-container gap5px">
-                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_compile_doc">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i> Compile Doc to Wiki
-                    </label>
-                    <input id="st_vault_rag_compile_doc" type="file" accept=".txt,.md,.pdf,.docx,.epub" hidden />
+                <!-- Chunk 3: Primary Action Row & Last Lore Readout -->
+                <div class="st-vault-rag-card">
+                    <div class="st-vault-rag-action-row">
+                        <button id="st_vault_rag_manage_btn" type="button" class="menu_button st-vault-rag-primary-btn" title="Open RavenVault Manager to browse, edit, import, and organize notes">
+                            <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
+                            <span>Open Vault Manager</span>
+                        </button>
+                        <button id="st_vault_rag_sync_btn" type="button" class="menu_button st-vault-rag-secondary-btn" title="Re-index active vault files now">
+                            <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                            <span>Sync</span>
+                        </button>
+                    </div>
+                    <textarea id="st_vault_rag_last_preview" class="text_pole st-vault-rag-preview" rows="3" readonly aria-label="Last retrieved lore preview" placeholder="Last retrieved lore preview will appear here..."></textarea>
                 </div>
 
-                <small id="st_vault_rag_status_line" class="st-vault-rag-status">Vault status: checking...</small>
-                <textarea id="st_vault_rag_last_preview" class="text_pole st-vault-rag-preview" rows="4" readonly placeholder="Last retrieved lore preview will appear here..."></textarea>
+                <!-- Progressive Disclosure: Advanced Settings, Imports & Tuning -->
+                <details id="st_vault_rag_advanced_details" class="st-vault-rag-details">
+                    <summary id="st_vault_rag_advanced_summary" class="st-vault-rag-details-summary">
+                        <span>Advanced Settings, Imports &amp; Tuning</span>
+                    </summary>
+                    <div class="st-vault-rag-advanced-body">
+                        <!-- Sub-group A: Import & Wiki Tools -->
+                        <div class="st-vault-rag-subcard">
+                            <div class="st-vault-rag-card-title">Import &amp; Wiki Tools</div>
+                            <small id="st_vault_rag_drawer_import_target" class="st-vault-rag-hint">
+                                Importing into: default
+                            </small>
+                            <div class="st-vault-rag-btn-grid">
+                                <label class="menu_button textAlignCenter" for="st_vault_rag_import_md" title="Import one or more .md, .txt, .pdf, .docx, or .epub files directly into the active vault (0 LLM calls)">
+                                    <i class="fa-solid fa-file-import" aria-hidden="true"></i> Import Notes &amp; Docs
+                                </label>
+                                <input id="st_vault_rag_import_md" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.epub" multiple hidden />
+
+                                <label class="menu_button textAlignCenter" for="st_vault_rag_import_folder" title="Import an Obsidian or world lore folder (.md and .txt) while preserving subfolders">
+                                    <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Import Obsidian Folder
+                                </label>
+                                <input id="st_vault_rag_import_folder" type="file" webkitdirectory directory multiple hidden />
+
+                                <label class="menu_button textAlignCenter" for="st_vault_rag_import_lorebook" title="Convert one or more SillyTavern Lorebook .json files into cross-linked Markdown notes (0 LLM calls)">
+                                    <i class="fa-solid fa-book" aria-hidden="true"></i> Import Lorebook .json
+                                </label>
+                                <input id="st_vault_rag_import_lorebook" type="file" accept=".json" multiple hidden />
+
+                                <button id="st_vault_rag_import_active_wi" type="button" class="menu_button textAlignCenter" title="Import Active Character's Bound World Info or Character Book">
+                                    <i class="fa-solid fa-book-atlas" aria-hidden="true"></i> Import Bound WI
+                                </button>
+
+                                <label class="menu_button textAlignCenter st-vault-rag-grid-span2" for="st_vault_rag_compile_doc" title="Optional AI wiki-splitter: send one or more raw documents to your Compiler LLM URL to generate cross-linked Obsidian wiki pages">
+                                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> AI Compile Doc to Wiki (Optional)
+                                </label>
+                                <input id="st_vault_rag_compile_doc" type="file" accept=".txt,.md,.pdf,.docx,.epub" multiple hidden />
+                            </div>
+                            <div class="st-vault-rag-field-row" title="OpenAI-compatible /v1 endpoint used only by 'AI Compile Doc to Wiki' (e.g. KoboldCpp :5001/v1, Ollama :11434/v1, LM Studio :1234/v1). Not needed for standard Import Notes &amp; Docs.">
+                                <label for="st_vault_rag_compiler_api_url" class="st-vault-rag-field-label">Compiler LLM URL:</label>
+                                <input id="st_vault_rag_compiler_api_url" type="text" class="text_pole st-vault-rag-field-control" placeholder="http://127.0.0.1:5001/v1" />
+                            </div>
+                        </div>
+
+                        <!-- Sub-group B: Retrieval & Privacy -->
+                        <div class="st-vault-rag-subcard">
+                            <div class="st-vault-rag-card-title">Retrieval &amp; Privacy</div>
+                            <div class="st-vault-rag-field-row" title="Controls whether notes marked visibility: secret are filtered to known_by characters or shown to the World Narrator.">
+                                <label for="st_vault_rag_mode" class="st-vault-rag-field-label">Secret Note Visibility:</label>
+                                <select id="st_vault_rag_mode" class="text_pole st-vault-rag-field-control">
+                                    <option value="character">Character Knowledge Only (filter known_by)</option>
+                                    <option value="world_narrator">World Narrator (reveal to scene)</option>
+                                </select>
+                            </div>
+
+                            <div class="st-vault-rag-field-row" title="Hard token limit for retrieved lore injected per turn (80–2500, default 450).">
+                                <label for="st_vault_rag_budget" class="st-vault-rag-field-label">Max Lore Budget (tokens):</label>
+                                <input id="st_vault_rag_budget" type="number" class="text_pole widthUnset st-vault-rag-field-control" min="80" max="2500" step="25" />
+                            </div>
+
+                            <div class="st-vault-rag-field-row" title="How many recent messages to examine for lore context and pronoun follow-ups (1–10, default 2).">
+                                <label for="st_vault_rag_query_msgs" class="st-vault-rag-field-label">Recent Messages to Search:</label>
+                                <input id="st_vault_rag_query_msgs" type="number" class="text_pole widthUnset st-vault-rag-field-control" min="1" max="10" step="1" />
+                            </div>
+
+                            <label class="checkbox_label" for="st_vault_rag_expand_hops" title="Adds brief summaries of connected pages linked via [[wikilinks]].">
+                                <input id="st_vault_rag_expand_hops" type="checkbox" />
+                                <span>Include linked [[wikilink]] summary notes</span>
+                            </label>
+
+                            <label class="checkbox_label" for="st_vault_rag_scan_wi" title="Lets SillyTavern Lorebook keywords trigger on text inside RavenVault's injected block.">
+                                <input id="st_vault_rag_scan_wi" type="checkbox" />
+                                <span>Also trigger World Info from retrieved lore</span>
+                            </label>
+                        </div>
+
+                        <!-- Sub-group C: Semantic Search Engine -->
+                        <div class="st-vault-rag-subcard">
+                            <div class="st-vault-rag-card-title">Semantic Search Engine</div>
+                            <div class="st-vault-rag-field-row" title="Choose between built-in local CPU embeddings, zero-model keyword search, or an OpenAI-compatible embeddings API.">
+                                <label for="st_vault_rag_embedder_mode" class="st-vault-rag-field-label">Semantic Search Engine:</label>
+                                <select id="st_vault_rag_embedder_mode" class="text_pole st-vault-rag-field-control">
+                                    <option value="transformers">Built-in CPU (all-mpnet-base-v2, 0 VRAM)</option>
+                                    <option value="lexical">Keyword Only (Instant SQLite, No Model)</option>
+                                    <option value="openai">External API (OpenAI / Ollama /v1/embeddings)</option>
+                                </select>
+                            </div>
+
+                            <div id="st_vault_rag_openai_embedder_box" class="st-vault-rag-subpanel flex-container flexFlowColumn gap5px" hidden>
+                                <div class="st-vault-rag-field-row">
+                                    <label for="st_vault_rag_embedder_api_url" class="st-vault-rag-field-label">Endpoint URL:</label>
+                                    <input id="st_vault_rag_embedder_api_url" type="text" class="text_pole st-vault-rag-field-control" placeholder="http://127.0.0.1:11434/v1" />
+                                </div>
+                                <div class="st-vault-rag-field-row">
+                                    <label for="st_vault_rag_embedder_model" class="st-vault-rag-field-label">Model ID:</label>
+                                    <input id="st_vault_rag_embedder_model" type="text" class="text_pole st-vault-rag-field-control" placeholder="nomic-embed-text" />
+                                </div>
+                                <div class="st-vault-rag-field-row">
+                                    <label for="st_vault_rag_embedder_secret_key" class="st-vault-rag-field-label">ST Secret Key:</label>
+                                    <select id="st_vault_rag_embedder_secret_key" class="text_pole st-vault-rag-field-control">
+                                        <option value="">None (Local)</option>
+                                        <option value="api_key_openai">OpenAI Key</option>
+                                        <option value="api_key_openrouter">OpenRouter Key</option>
+                                        <option value="api_key_custom">Custom Key</option>
+                                    </select>
+                                </div>
+                                <div class="flex-container gap5px">
+                                    <button id="st_vault_rag_test_embedder_btn" type="button" class="menu_button flex1 textAlignCenter">
+                                        <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i> Test Embedder
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Sub-group D: Prompt Placement & Wrapper -->
+                        <div class="st-vault-rag-subcard">
+                            <div class="st-vault-rag-card-title">Prompt Placement &amp; Wrapper</div>
+                            <div class="st-vault-rag-field-row" title="In-Chat @ Depth keeps your system prompt prefix stable for fast KV-caching.">
+                                <label for="st_vault_rag_position" class="st-vault-rag-field-label">Prompt Placement:</label>
+                                <select id="st_vault_rag_position" class="text_pole st-vault-rag-field-control">
+                                    <option value="1">In-Chat @ Depth (Recommended &middot; Fast KV-Cache)</option>
+                                    <option value="2">Before Main Prompt</option>
+                                    <option value="0">After Main Prompt</option>
+                                </select>
+                            </div>
+
+                            <small id="st_vault_rag_kv_warning" class="st-vault-rag-kv-warning" hidden>
+                                Heads up: placing dynamic lore Before/After Main Prompt shifts the prefix and invalidates prompt KV-caching across turns.
+                            </small>
+
+                            <div class="st-vault-rag-field-row" title="Chat depth (0 = bottom of chat) and message role used when Prompt Placement is In-Chat.">
+                                <label for="st_vault_rag_depth" class="st-vault-rag-field-label">Chat Depth &amp; Message Role:</label>
+                                <div class="st-vault-rag-inline-pair st-vault-rag-field-control">
+                                    <input id="st_vault_rag_depth" type="number" class="text_pole widthUnset flex1" min="0" max="20" step="1" aria-label="In-chat depth" />
+                                    <select id="st_vault_rag_role" class="text_pole flex2" aria-label="Injected message role">
+                                        <option value="1">User (Recommended for Gemma/Qwen)</option>
+                                        <option value="0">System</option>
+                                    </select>
+                                </div>
+                            </div>
+
+                            <div class="flex-container flexFlowColumn gap5px" title="Optional wrapper around retrieved lore; {{text}} is replaced by the lore block.">
+                                <label for="st_vault_rag_template">Lore Wrapper Format (<code>{{text}}</code>):</label>
+                                <textarea id="st_vault_rag_template" class="text_pole st-vault-rag-template" rows="2" placeholder="{{text}}"></textarea>
+                            </div>
+                        </div>
+                    </div>
+                </details>
+                </div>
             </div>
         </div>
     </div>

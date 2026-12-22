@@ -45,22 +45,21 @@ const TIER_PRECEDENCE = Object.freeze({
     group: 2,
     global: 1,
 });
-const DEFAULT_ALLOWED_COMPILER_ORIGINS = new Set([
-    'http://127.0.0.1:5011',
-    'http://localhost:5011',
-    'http://[::1]:5011',
-]);
-const DEFAULT_ALLOWED_EMBEDDER_ORIGINS = new Set([
-    'http://127.0.0.1:11434',
-    'http://localhost:11434',
-    'http://[::1]:11434',
-    'http://127.0.0.1:5011',
-    'http://localhost:5011',
-    'http://[::1]:5011',
-    'http://127.0.0.1:8080',
-    'http://localhost:8080',
-    'http://[::1]:8080',
-]);
+const LOCAL_LLM_PORTS = [5001, 5011, 11434, 1234, 8080, 5000];
+const DEFAULT_ALLOWED_COMPILER_ORIGINS = new Set(
+    LOCAL_LLM_PORTS.flatMap(port => [
+        `http://127.0.0.1:${port}`,
+        `http://localhost:${port}`,
+        `http://[::1]:${port}`,
+    ]),
+);
+const DEFAULT_ALLOWED_EMBEDDER_ORIGINS = new Set(
+    LOCAL_LLM_PORTS.flatMap(port => [
+        `http://127.0.0.1:${port}`,
+        `http://localhost:${port}`,
+        `http://[::1]:${port}`,
+    ]),
+);
 
 /**
  * @typedef {{
@@ -1422,6 +1421,8 @@ export async function init(router) {
             }
 
             if (req.body.tiers.length === 0) {
+                const rawMode = String(req.body?.embedderMode ?? '').trim().toLowerCase();
+                const effectiveEmbedderMode = ALLOWED_EMBEDDER_MODES.has(rawMode) ? rawMode : 'transformers';
                 return res.json({
                     ok: true,
                     vaultIds: [],
@@ -1432,7 +1433,13 @@ export async function init(router) {
                     tokenEstimate: 0,
                     latencyMs: 0,
                     gatedOut: true,
-                    telemetry: { topBm25: 0, topCosine: 0, gazetteerHits: 0 },
+                    telemetry: {
+                        topBm25: 0,
+                        topCosine: 0,
+                        gazetteerHits: 0,
+                        effectiveEmbedderMode,
+                        embedderFallbackReason: null,
+                    },
                 });
             }
 

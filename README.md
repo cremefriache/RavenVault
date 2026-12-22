@@ -66,15 +66,19 @@ Verified head-to-head inside isolated **SillyTavern `1.20.1`** + **`Goetia-26B-A
 
 ---
 
-## 🧰 Daily-Driver Features (`v1.2`)
+## 🧰 Daily-Driver Features (`v1.3`)
 
+- **✨ Clean Daily-Driver Drawer & Progressive Disclosure:** Keeps `<= 5` everyday controls upfront (Enable toggle, 3-tier Vault Scopes, **Open Vault Manager**, and **Sync**) with a live active-tier & write-target readout, while tucking technical tuning and import tools into a collapsible **Advanced Settings, Imports & Tuning** section.
+- **🛡️ Safe Inline Note & Vault Manager (`Ctrl+S` / `Cmd+S`):** Features a live dirty/saved badge, `Ctrl+S` / `Cmd+S` saving, empty-vault onboarding cards, in-modal 1-click imports, Last Retrieval preview, and inline confirmation guards before deleting notes/vaults or discarding unsaved edits.
+- **🎨 Native Dark/Light Theme & Mobile Ready:** Styled with SillyTavern's `--SmartTheme*` + `color-mix()` variables and responsive breakpoints so both desktop and narrow mobile viewports stay crisp and readable.
 - **🗂️ 3-Tier Auto-Scoped Vaults (`Global` + `Character / Group` + `Chat`):** Bind world vaults per Character Card, Group Chat, or individual Chat override layered over an optional Global vault. Multiple active tiers fuse through **unified cross-vault RRF under a single shared `450`-token cap** (`Chat > Character/Group > Global` precedence).
-- **📚 1-Click ST Lorebook & Folder Onboarding:**
-  - **Import Lorebook `.json` or Bound World Info:** Deterministically converts SillyTavern World Info files or embedded `character_book` lore into cross-linked Obsidian `.md` pages in **`<50ms` with `0` LLM calls**.
-  - **Import Obsidian Folder (`webkitdirectory`):** Uploads full nested vaults preserving `characters/`, `locations/`, `factions/`, and `items/` subfolders.
-  - **Optional One-Time Doc-to-Wiki Compiler:** Point at a local OpenAI-compatible LLM (e.g. KoboldCpp `127.0.0.1:5011/v1`) once to compile messy `.txt` / `.pdf` / `.docx` setting dumps into structured wiki pages.
+- **📚 1-Click ST Lorebook, Multi-File `.txt`/`.pdf`/`.docx` & Folder Onboarding:**
+  - **Import Notes & Docs (`0` LLM Calls):** Upload multiple `.md`, `.txt`, `.pdf`, `.docx`, or `.epub` world files at once directly into any vault—indexed locally in milliseconds.
+  - **Import Lorebook `.json` or Bound World Info:** Deterministically converts one or more SillyTavern World Info files or embedded `character_book` lore into cross-linked Obsidian `.md` pages in **`<50ms` with `0` LLM calls**.
+  - **Import Obsidian Folder (`webkitdirectory`):** Uploads full nested vaults (`.md` and `.txt`) preserving `characters/`, `locations/`, `factions/`, and `items/` subfolders.
+  - **Optional One-Time AI Doc-to-Wiki Compiler:** Point **Compiler LLM URL** at any local OpenAI-compatible LLM (KoboldCpp `:5001/v1`, Ollama `:11434/v1`, LM Studio `:1234/v1`) to split messy prose books into structured wiki pages.
 - **🤫 Static Character Theory-of-Mind (`visibility: secret` + `known_by`):** Hide spoiler or conspiracy pages from characters who shouldn't know them in 1-on-1 roleplay—filtered in SQL *before* ranking or 1-hop `[[wikilink]]` backlink expansion.
-- **🔄 Live `Ctrl+S` Obsidian Save Sync + Magic Wand `Open RavenVault` Modal:** Edit notes in Obsidian while SillyTavern is running and changed sections hot-reindex in `<350ms`, or click **`🪄` → Open RavenVault** right from the chat bar (complete with a 1-click `ON`/`OFF` toggle pill) to browse, edit, create, and mute notes inline.
+- **🔄 Live `Ctrl+S` Obsidian Save Sync + Magic Wand `Open RavenVault` Shortcut:** Edit notes in Obsidian while SillyTavern is running and changed sections hot-reindex in `<350ms`, or click **`🪄` → Open RavenVault** right from the chat bar (complete with a 1-click `ON`/`OFF` toggle pill and full keyboard accessibility) to browse, edit, create, and mute notes inline.
 - **🔌 3 Clean Embedding Modes:** Switch anytime between **Local CPU ONNX (`Xenova/all-mpnet-base-v2`, `0` VRAM)**, **Lexical Only (`0`-Model Instant FTS5 + Gazetteer + Wikilinks)**, and **OpenAI-Compatible `/v1/embeddings`** (Ollama, `llama.cpp`, `vLLM`, OpenAI, OpenRouter—resolved securely via SillyTavern's server-side `secrets.json`).
 
 ---
@@ -89,8 +93,9 @@ Verified head-to-head inside isolated **SillyTavern `1.20.1`** + **`Goetia-26B-A
   ```
 
 ### Option A — Native SillyTavern Install *(Recommended — Single URL!)*
-1. **Install Server Plugin:** From your SillyTavern root directory:
+1. **Install Server Plugin:** From your **SillyTavern root directory** (where `server.js` and `plugins.js` live):
    ```sh
+   cd /path/to/SillyTavern
    node plugins.js install https://github.com/cremefriache/RavenVault.git
    ```
 2. **Install UI Extension:** Open SillyTavern → **Extensions → Install extension**, paste this URL, and click **Install**:

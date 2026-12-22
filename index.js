@@ -1,5 +1,5 @@
 /**
- * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.2`).
+ * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3`).
  *
  * Served from `/scripts/extensions/third-party/st-vault-rag/index.js` and paired with
  * the `st-vault-rag` Server Plugin (`/api/plugins/st-vault-rag/*`).
@@ -36,6 +36,7 @@ const ALLOWED_EMBEDDER_SECRET_KEYS = new Set(['', 'api_key_openai', 'api_key_ope
 const ALLOWED_SCOPES = new Set(['all', 'global', 'character', 'group', 'chat']);
 const ALLOWED_SELECT_SCOPES = new Set(['global', 'character', 'group', 'chat']);
 const ALLOWED_RETURN_MODES = new Set(['prompt', 'json', 'paths']);
+const NEW_NOTE_TEMPLATE = '---\ntitle: ""\ntype: lore\nvisibility: public\n---\n\n';
 
 const DEFAULT_SETTINGS = Object.freeze({
     enabled: false,
@@ -58,11 +59,23 @@ const DEFAULT_SETTINGS = Object.freeze({
     role: extension_prompt_roles?.USER ?? 1,
     scanWorldInfo: false,
     promptTemplate: '{{text}}',
-    compilerApiUrl: 'http://127.0.0.1:5011/v1',
+    compilerApiUrl: 'http://127.0.0.1:5001/v1',
 });
 
 let cachedVaultList = [];
 let initialized = false;
+let serverPluginAvailable = true;
+let serverPluginLastError = '';
+let lastQueryMeta = {
+    text: '',
+    latencyMs: 0,
+    tokenEstimate: 0,
+    hitCount: 0,
+    linkCount: 0,
+    hasRun: false,
+    telemetry: null,
+};
+let activeModalRefreshBanner = null;
 
 function clampInt(value, min, max, fallback) {
     const parsed = Number(value);
@@ -81,6 +94,31 @@ function notifyToast(level, message, title = 'RavenVault') {
     const fn = globalThis.toastr?.[level];
     if (typeof fn === 'function') {
         fn.call(globalThis.toastr, message, title);
+    }
+}
+
+function setStatusElementState(el, message, state = 'neutral') {
+    if (!el) return;
+    if (typeof message === 'string') {
+        el.textContent = message;
+    }
+    el.classList?.toggle?.('is-error', state === 'error');
+    el.classList?.toggle?.('is-warning', state === 'warning');
+    el.classList?.toggle?.('is-success', state === 'success');
+}
+
+function setElementHidden(el, shouldHide, visibleDisplay = '') {
+    if (!el) return;
+    const hide = Boolean(shouldHide);
+    if ('hidden' in el) {
+        el.hidden = hide;
+    } else if (hide) {
+        el.setAttribute?.('hidden', '');
+    } else {
+        el.removeAttribute?.('hidden');
+    }
+    if (el.style) {
+        el.style.display = hide ? 'none' : visibleDisplay;
     }
 }
 
@@ -144,10 +182,74 @@ function getSettings() {
     settings.embedderSecretKey = ALLOWED_EMBEDDER_SECRET_KEYS.has(rawSecretKey)
         ? rawSecretKey
         : '';
+    settings.compilerApiUrl = typeof settings.compilerApiUrl === 'string' && settings.compilerApiUrl.trim()
+        ? settings.compilerApiUrl.trim()
+        : DEFAULT_SETTINGS.compilerApiUrl;
     if ('embedderApiKey' in settings) {
         delete settings.embedderApiKey;
     }
     return settings;
+}
+
+export function formatPluginHttpError(status, rawText = '', { endpoint = '', compilerApiUrl = '' } = {}) {
+    const code = Number(status) || 0;
+    const body = String(rawText ?? '').trim();
+
+    if (code === 404 && (!body.startsWith('{') || /<!doctype html>|<html\b/i.test(body))) {
+        return "Server plugin not detected (HTTP 404). From your SillyTavern root folder run 'node plugins.js install https://github.com/cremefriache/RavenVault.git', set 'enableServerPlugins: true' in config.yaml (Node v22.5+), and restart SillyTavern.";
+    }
+
+    let parsedError = '';
+    if (body.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(body);
+            if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+                parsedError = parsed.error.trim();
+            }
+        } catch {
+            // Fall through to plain text sanitization.
+        }
+    }
+
+    if (endpoint === '/compile' && code === 502 && /upstream compiler request failed:\s*fetch failed/i.test(parsedError || body)) {
+        const urlLabel = compilerApiUrl || getSettings().compilerApiUrl || DEFAULT_SETTINGS.compilerApiUrl;
+        return `Compiler LLM unreachable at ${urlLabel}. Use 'Import Notes & Docs' for instant 0-LLM indexing of .txt/.md/.pdf/.docx, or set Compiler LLM URL in Advanced Settings.`;
+    }
+
+    if (parsedError) {
+        return `HTTP ${code}: ${parsedError}`;
+    }
+
+    const stripped = body
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 220);
+
+    return stripped ? `HTTP ${code}: ${stripped}` : `HTTP ${code}`;
+}
+
+function normalizeImportedNoteFilename(rawName) {
+    const base = String(rawName || 'note.md').trim() || 'note.md';
+    const stripped = base.replace(/\.(?:markdown|txt|pdf|docx|epub)$/i, '.md');
+    return stripped.toLowerCase().endsWith('.md') ? stripped : `${stripped}.md`;
+}
+
+async function readUploadedNoteText(file) {
+    const lowerName = String(file?.name || '').toLowerCase();
+    const needsExtractor = lowerName.endsWith('.pdf') || lowerName.endsWith('.docx') || lowerName.endsWith('.epub');
+    if (needsExtractor && typeof getFileText === 'function') {
+        return await getFileText(file);
+    }
+    if (typeof file?.text === 'function') {
+        return await file.text();
+    }
+    if (typeof getFileText === 'function') {
+        return await getFileText(file);
+    }
+    return '';
 }
 
 export function getEmbedderPayload(settings = getSettings()) {
@@ -251,6 +353,40 @@ export function getTargetWriteVaultId(context = getContext()) {
     return 'default';
 }
 
+function formatTierChainText(context = getContext()) {
+    const tiers = resolveActiveTiers(context);
+    if (tiers.length === 0) {
+        return 'None';
+    }
+    const labelForTier = tier => {
+        if (tier === 'chat') return 'Chat';
+        if (tier === 'group') return 'Group';
+        if (tier === 'character') return 'Character';
+        return 'Global';
+    };
+    return tiers.map(t => `${labelForTier(t.tier)} (${t.vaultId})`).join(' > ');
+}
+
+function refreshTargetIndicators(context = getContext()) {
+    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+        const tiersText = formatTierChainText(context);
+        const writeTarget = getTargetWriteVaultId(context);
+
+        const targetEl = document.getElementById('st_vault_rag_target_indicator');
+        if (targetEl) {
+            targetEl.textContent = `Active tiers: ${tiersText} \u00B7 Importing into: ${writeTarget}`;
+        }
+
+        const drawerImportEl = document.getElementById('st_vault_rag_drawer_import_target');
+        if (drawerImportEl) {
+            drawerImportEl.textContent = `Importing into: ${writeTarget}`;
+        }
+    }
+    if (typeof activeModalRefreshBanner === 'function') {
+        activeModalRefreshBanner(context);
+    }
+}
+
 export function formatInjectedPromptWithTemplate(rawLoreText, promptTemplate = '{{text}}', substituteFn = null) {
     const rawStr = String(rawLoreText ?? '');
     if (!rawStr.trim()) {
@@ -342,13 +478,41 @@ export async function fetchVaultRagQuery(chatArray, { type, scope = 'all' } = {}
         { type },
     );
     if (!latestTurnText) {
-        return { injectedPrompt: '', hits: [], neighborSummaries: [], tokenEstimate: 0, latencyMs: 0, gatedOut: true };
+        return {
+            injectedPrompt: '',
+            hits: [],
+            neighborSummaries: [],
+            tokenEstimate: 0,
+            latencyMs: 0,
+            gatedOut: true,
+            telemetry: {
+                topBm25: 0,
+                topCosine: 0,
+                gazetteerHits: 0,
+                effectiveEmbedderMode: settings.embedderMode || 'transformers',
+                embedderFallbackReason: null,
+            },
+        };
     }
 
     const context = getContext();
     const tiers = resolveActiveTiers(context, { scope });
     if (tiers.length === 0) {
-        return { injectedPrompt: '', hits: [], neighborSummaries: [], tokenEstimate: 0, latencyMs: 0, gatedOut: true };
+        return {
+            injectedPrompt: '',
+            hits: [],
+            neighborSummaries: [],
+            tokenEstimate: 0,
+            latencyMs: 0,
+            gatedOut: true,
+            telemetry: {
+                topBm25: 0,
+                topCosine: 0,
+                gazetteerHits: 0,
+                effectiveEmbedderMode: settings.embedderMode || 'transformers',
+                embedderFallbackReason: null,
+            },
+        };
     }
 
     const resp = await fetch(`${PLUGIN_BASE}/query`, {
@@ -376,16 +540,86 @@ export async function fetchVaultRagQuery(chatArray, { type, scope = 'all' } = {}
     return resp.json();
 }
 
+function formatTelemetryReadout(telemetry) {
+    const rawCos = Number(telemetry?.topCosine ?? 0);
+    const rawBm25 = Number(telemetry?.topBm25 ?? 0);
+    const rawGaz = Number(telemetry?.gazetteerHits ?? 0);
+    const cos = (Number.isFinite(rawCos) ? rawCos : 0).toFixed(2);
+    const bm25 = (Number.isFinite(rawBm25) ? rawBm25 : 0).toFixed(1);
+    const gaz = Math.max(0, Math.floor(Number.isFinite(rawGaz) ? rawGaz : 0));
+    const fallback = telemetry?.embedderFallbackReason
+        ? ` | fallback: ${telemetry.embedderFallbackReason}`
+        : '';
+    return `cosine: ${cos}, bm25: ${bm25}, gazetteer: ${gaz}${fallback}`;
+}
+
+function formatGatedPreviewValue(meta) {
+    if (!meta?.hasRun) {
+        return '(No lore retrieved on last turn)';
+    }
+    if (meta.telemetry) {
+        return `(0 relevant hits \u2014 gated out cleanly | ${formatTelemetryReadout(meta.telemetry)})`;
+    }
+    return '(0 relevant hits \u2014 gated out cleanly)';
+}
+
+function formatRetrievalSummary(meta) {
+    if (!meta || !meta.hasRun) {
+        return 'No query run yet';
+    }
+    if (meta.hitCount === 0 && !meta.text) {
+        if (meta.telemetry) {
+            return `0 hits \u00B7 gated (${formatTelemetryReadout(meta.telemetry)}, ${meta.latencyMs}ms)`;
+        }
+        return `0 hits \u00B7 gated (${meta.latencyMs}ms)`;
+    }
+    const fallbackSuffix = meta.telemetry?.embedderFallbackReason
+        ? ` \u00B7 fallback: ${meta.telemetry.embedderFallbackReason}`
+        : '';
+    return `~${meta.tokenEstimate} tok \u00B7 ${meta.hitCount} hit(s) \u00B7 ${meta.linkCount} link(s) (${meta.latencyMs}ms)${fallbackSuffix}`;
+}
+
+function syncModalPreviewReadout() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const summaryEl = document.getElementById('st_vault_rag_modal_retrieval_summary');
+    if (summaryEl) {
+        summaryEl.textContent = formatRetrievalSummary(lastQueryMeta);
+    }
+    const modalPreviewEl = document.getElementById('st_vault_rag_modal_last_preview');
+    if (modalPreviewEl) {
+        modalPreviewEl.value = lastQueryMeta.text || formatGatedPreviewValue(lastQueryMeta);
+    }
+}
+
 function updatePreviewUi(result, formattedPrompt = null) {
+    const textToShow = formattedPrompt !== null ? formattedPrompt : (result?.injectedPrompt ?? '');
+    const telemetry = result?.telemetry && typeof result.telemetry === 'object' ? result.telemetry : null;
+    lastQueryMeta = {
+        text: textToShow || '',
+        latencyMs: Number(result?.latencyMs ?? 0) || 0,
+        tokenEstimate: Number(result?.tokenEstimate ?? 0) || 0,
+        hitCount: Array.isArray(result?.hits) ? result.hits.length : 0,
+        linkCount: Array.isArray(result?.neighborSummaries) ? result.neighborSummaries.length : 0,
+        hasRun: Boolean(result),
+        telemetry,
+    };
+
     const previewEl = document.getElementById('st_vault_rag_last_preview');
     const statusEl = document.getElementById('st_vault_rag_status_line');
-    const textToShow = formattedPrompt !== null ? formattedPrompt : (result?.injectedPrompt ?? '');
     if (previewEl) {
-        previewEl.value = textToShow || '(0 relevant hits — gated out cleanly)';
+        previewEl.value = textToShow || formatGatedPreviewValue(lastQueryMeta);
     }
     if (statusEl && result) {
-        statusEl.textContent = `Last query: ${result.latencyMs ?? 0}ms | ~${result.tokenEstimate ?? 0} tok | ${result.hits?.length ?? 0} section(s), ${result.neighborSummaries?.length ?? 0} 1-hop link(s)`;
+        const fallbackNote = telemetry?.embedderFallbackReason
+            ? ` | Fallback: ${telemetry.embedderFallbackReason}`
+            : '';
+        setStatusElementState(
+            statusEl,
+            `Last query: ${lastQueryMeta.latencyMs}ms | ~${lastQueryMeta.tokenEstimate} tok | ${lastQueryMeta.hitCount} section(s), ${lastQueryMeta.linkCount} 1-hop link(s)${fallbackNote}`,
+            'neutral',
+        );
     }
+    syncModalPreviewReadout();
 }
 
 function clearPromptAndUi({ clearUi = false } = {}) {
@@ -399,10 +633,20 @@ function clearPromptAndUi({ clearUi = false } = {}) {
         settings.role,
     );
     if (clearUi) {
+        lastQueryMeta = {
+            text: '',
+            latencyMs: 0,
+            tokenEstimate: 0,
+            hitCount: 0,
+            linkCount: 0,
+            hasRun: false,
+            telemetry: null,
+        };
         const previewEl = document.getElementById('st_vault_rag_last_preview');
         const statusEl = document.getElementById('st_vault_rag_status_line');
         if (previewEl) previewEl.value = '';
-        if (statusEl) statusEl.textContent = 'Vault RAG ready';
+        setStatusElementState(statusEl, 'Vault RAG ready', 'neutral');
+        syncModalPreviewReadout();
     }
 }
 
@@ -410,24 +654,14 @@ function updateKvWarning(position) {
     const warnEl = document.getElementById('st_vault_rag_kv_warning');
     if (!warnEl) return;
     const isNonInChat = Number(position) !== IN_CHAT_POSITION;
-    if ('hidden' in warnEl || typeof warnEl.setAttribute === 'function') {
-        warnEl.hidden = !isNonInChat;
-    }
-    if (warnEl.style) {
-        warnEl.style.display = isNonInChat ? 'block' : 'none';
-    }
+    setElementHidden(warnEl, !isNonInChat, 'block');
 }
 
 function updateEmbedderUi(embedderMode) {
     const boxEl = document.getElementById('st_vault_rag_openai_embedder_box');
     if (!boxEl) return;
     const isOpenAi = embedderMode === 'openai';
-    if ('hidden' in boxEl || typeof boxEl.setAttribute === 'function') {
-        boxEl.hidden = !isOpenAi;
-    }
-    if (boxEl.style) {
-        boxEl.style.display = isOpenAi ? 'flex' : 'none';
-    }
+    setElementHidden(boxEl, !isOpenAi, 'flex');
 }
 
 function populateVaultSelect(selectEl, vaults, { noneLabel, selectedValue, extraValue = '', extraSuffix = '' }) {
@@ -464,6 +698,7 @@ function refreshScopeControls(context = getContext()) {
     const globalEl = document.getElementById('st_vault_rag_vault_id');
     const scopeLabelEl = document.getElementById('st_vault_rag_scope_label');
     const scopeEl = document.getElementById('st_vault_rag_scope_vault_id');
+    const scopeHintEl = document.getElementById('st_vault_rag_scope_hint');
     const chatEl = document.getElementById('st_vault_rag_chat_vault_id');
 
     const globalVal = settings.globalVaultId || 'none';
@@ -476,6 +711,7 @@ function refreshScopeControls(context = getContext()) {
 
     const isGroup = Boolean(context?.groupId);
     const avatar = isGroup ? '' : getActiveCharacterAvatar(context);
+    const hasScopeTarget = isGroup || Boolean(avatar);
     if (scopeLabelEl) {
         scopeLabelEl.textContent = isGroup ? 'Group Vault:' : 'Character Vault:';
     }
@@ -492,8 +728,9 @@ function refreshScopeControls(context = getContext()) {
         extraSuffix: '(missing)',
     });
     if (scopeEl && 'disabled' in scopeEl) {
-        scopeEl.disabled = !isGroup && !avatar;
+        scopeEl.disabled = !hasScopeTarget;
     }
+    setElementHidden(scopeHintEl, hasScopeTarget);
 
     const chatVal = String(context?.chatMetadata?.st_vault_rag_vault ?? '').trim() || 'none';
     populateVaultSelect(chatEl, cachedVaultList, {
@@ -502,6 +739,8 @@ function refreshScopeControls(context = getContext()) {
         extraValue: chatVal !== 'none' ? chatVal : '',
         extraSuffix: '(missing)',
     });
+
+    refreshTargetIndicators(context);
 }
 
 /**
@@ -548,13 +787,93 @@ export async function stVaultRagInterceptor(chat, _contextSize, _abort, type) {
 // Expose immediately on globalThis for ST's `runGenerationInterceptors`.
 globalThis.stVaultRagInterceptor = stVaultRagInterceptor;
 
-async function refreshVaultDropdown() {
+async function copyTextToClipboard(text, btnEl = null) {
+    const value = String(text ?? '');
+    if (!value) return false;
+    let copied = false;
+    try {
+        if (typeof globalThis.navigator?.clipboard?.writeText === 'function') {
+            await globalThis.navigator.clipboard.writeText(value);
+            copied = true;
+        }
+    } catch {
+        copied = false;
+    }
+    if (!copied && typeof document !== 'undefined' && typeof document.createElement === 'function' && document.body?.appendChild) {
+        try {
+            const temp = document.createElement('textarea');
+            temp.value = value;
+            if (temp.style) {
+                temp.style.position = 'fixed';
+                temp.style.opacity = '0';
+            }
+            document.body.appendChild(temp);
+            temp.select?.();
+            copied = Boolean(document.execCommand?.('copy'));
+            temp.remove?.();
+        } catch {
+            copied = false;
+        }
+    }
+    if (copied && btnEl) {
+        const prev = btnEl.textContent;
+        btnEl.textContent = 'Copied!';
+        setTimeout(() => {
+            if (btnEl.textContent === 'Copied!') {
+                btnEl.textContent = prev || 'Copy';
+            }
+        }, 1400);
+    }
+    return copied;
+}
+
+function bindWalkthroughCopyButtons(rootEl) {
+    if (!rootEl || typeof rootEl.querySelectorAll !== 'function') return;
+    const copyBtns = rootEl.querySelectorAll('.st-vault-rag-copy-btn');
+    for (const btn of copyBtns) {
+        btn.addEventListener?.('click', async (ev) => {
+            ev.preventDefault();
+            const snippet = btn.getAttribute?.('data-copy-text') || '';
+            await copyTextToClipboard(snippet, btn);
+        });
+    }
+}
+
+function syncPluginConnectionUi() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const walkthroughEl = document.getElementById('st_vault_rag_setup_walkthrough');
+    const connectedViewEl = document.getElementById('st_vault_rag_connected_view');
+    const setupStatusEl = document.getElementById('st_vault_rag_setup_status');
+
+    setElementHidden(walkthroughEl, serverPluginAvailable, 'flex');
+    setElementHidden(connectedViewEl, !serverPluginAvailable, 'flex');
+
+    if (!serverPluginAvailable && setupStatusEl) {
+        const detail = serverPluginLastError && !/server plugin not detected/i.test(serverPluginLastError)
+            ? ` (${serverPluginLastError})`
+            : '';
+        setStatusElementState(
+            setupStatusEl,
+            `Server Plugin not detected yet${detail}. Complete the 3 steps above and click Check Connection.`,
+            'warning',
+        );
+    }
+    syncMasterEnabledUi(getSettings().enabled);
+}
+
+async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMissing = false } = {}) {
     const settings = getSettings();
     const statusEl = document.getElementById('st_vault_rag_status_line');
+    const wasOffline = !serverPluginAvailable;
     try {
         const resp = await fetch(`${PLUGIN_BASE}/status`, { headers: getRequestHeaders() });
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        if (!resp.ok) {
+            const rawText = await resp.text().catch(() => '');
+            throw new Error(formatPluginHttpError(resp.status, rawText, { endpoint: '/status' }));
+        }
         const data = await resp.json();
+        serverPluginAvailable = true;
+        serverPluginLastError = '';
         if (Array.isArray(data.vaults)) {
             cachedVaultList = [...data.vaults];
             if (data.vaults.length === 0) {
@@ -569,24 +888,50 @@ async function refreshVaultDropdown() {
                 saveSettingsDebounced();
             }
         }
+        syncPluginConnectionUi();
         refreshScopeControls();
-        if (statusEl) {
-            statusEl.textContent = `Vault plugin ready (${data.vaults?.length ?? 0} vault(s))`;
+        setStatusElementState(statusEl, `Vault plugin ready (${data.vaults?.length ?? 0} vault(s))`, 'neutral');
+        if (toastOnReconnect && wasOffline) {
+            notifyToast('success', 'RavenVault Server Plugin connected!');
         }
+        return true;
     } catch (err) {
+        serverPluginAvailable = false;
+        serverPluginLastError = err.message || 'HTTP 404';
+        syncPluginConnectionUi();
         refreshScopeControls();
-        if (statusEl) {
-            statusEl.textContent = `Server plugin unavailable (${err.message}). Enable enableServerPlugins in config.yaml.`;
+        setStatusElementState(
+            statusEl,
+            err.message.includes('Server plugin not detected')
+                ? err.message
+                : `Server plugin unavailable (${err.message}). Enable enableServerPlugins in config.yaml.`,
+            'error',
+        );
+        if (toastOnStillMissing) {
+            notifyToast('warning', 'Server Plugin still not detected. Make sure SillyTavern was restarted with enableServerPlugins: true.');
         }
+        return false;
     }
 }
 
-async function importLorebookPayload({ lorebook, sourceName, subDir = 'lorebook' }) {
+function defaultDrawerSetStatus(msg, state = 'neutral') {
+    const statusEl = document.getElementById('st_vault_rag_status_line');
+    setStatusElementState(statusEl, msg, state);
+}
+
+async function importLorebookPayload({
+    lorebook,
+    sourceName,
+    subDir = 'lorebook',
+    vaultId = null,
+    setStatus = null,
+    onSuccess = null,
+}) {
     const settings = getSettings();
-    const statusEl = $('#st_vault_rag_status_line');
-    const targetVaultId = getTargetWriteVaultId();
+    const reportStatus = setStatus || defaultDrawerSetStatus;
+    const targetVaultId = vaultId || getTargetWriteVaultId();
     const label = sourceName || 'lorebook';
-    statusEl.text(`Importing lorebook '${label}' into '${targetVaultId}'...`);
+    reportStatus(`Importing lorebook '${label}' into '${targetVaultId}'...`, 'neutral');
     notifyToast('info', `Importing '${label}' into '${targetVaultId}'...`);
 
     const resp = await fetch(`${PLUGIN_BASE}/import-lorebook`, {
@@ -602,17 +947,376 @@ async function importLorebookPayload({ lorebook, sourceName, subDir = 'lorebook'
     });
     if (!resp.ok) {
         const errText = await resp.text().catch(() => '');
-        throw new Error(`HTTP ${resp.status}${errText ? `: ${errText}` : ''}`);
+        throw new Error(formatPluginHttpError(resp.status, errText, { endpoint: '/import-lorebook' }));
     }
     const data = await resp.json();
     if (!data.ok) {
         throw new Error(data.error || 'Lorebook import failed');
     }
     const msg = `Imported ${data.imported} lorebook note(s) into '${targetVaultId}' (${data.skippedDisabled ?? 0} disabled skipped, ${data.stats?.autoLinkCount ?? 0} auto-links).`;
-    statusEl.text(msg);
+    reportStatus(msg, 'success');
     notifyToast('success', msg);
-    await refreshVaultDropdown();
+    if (typeof onSuccess === 'function') {
+        await onSuccess(data);
+    } else {
+        await refreshVaultDropdown();
+    }
     return data;
+}
+
+async function importMarkdownFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+    const reportStatus = setStatus || defaultDrawerSetStatus;
+    const targetVaultId = vaultId || getTargetWriteVaultId();
+    const list = Array.from(files ?? []);
+    if (!list.length) return;
+    const notes = [];
+    for (const f of list) {
+        const text = await readUploadedNoteText(f);
+        const safeName = normalizeImportedNoteFilename(f.name || 'note.md');
+        notes.push({ relPath: `wiki/${safeName}`, content: text });
+    }
+    reportStatus(`Importing ${notes.length} file(s) into '${targetVaultId}'...`, 'neutral');
+    const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ vaultId: targetVaultId, ...getEmbedderPayload(getSettings()), notes }),
+    });
+    if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(formatPluginHttpError(resp.status, errText, { endpoint: '/notes/upsert' }));
+    }
+    const data = await resp.json();
+    if (data.ok) {
+        const msg = `Imported ${notes.length} note(s) into '${targetVaultId}' (${data.sync.pageCount} total pages)`;
+        reportStatus(msg, 'success');
+        notifyToast('success', msg);
+        if (typeof onSuccess === 'function') {
+            await onSuccess(data);
+        } else {
+            await refreshVaultDropdown();
+        }
+    } else {
+        const errMsg = `Import failed: ${data.error || 'Unknown error'}`;
+        reportStatus(errMsg, 'error');
+        notifyToast('error', errMsg);
+    }
+}
+
+async function importObsidianFolderFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+    const reportStatus = setStatus || defaultDrawerSetStatus;
+    const targetVaultId = vaultId || getTargetWriteVaultId();
+    const list = Array.from(files ?? []);
+    if (!list.length) return;
+
+    const notes = [];
+    let skipped = 0;
+    for (const f of list) {
+        const rawRel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
+        const parts = rawRel.split('/').filter(Boolean);
+        const innerParts = parts.length > 1 ? parts.slice(1) : parts;
+        if (innerParts.length === 0 || innerParts.some(seg => seg === '.' || seg === '..' || seg.startsWith('.'))) {
+            skipped += 1;
+            continue;
+        }
+        const joined = innerParts.join('/');
+        const lower = joined.toLowerCase();
+        if (!lower.endsWith('.md') && !lower.endsWith('.markdown') && !lower.endsWith('.txt')) {
+            skipped += 1;
+            continue;
+        }
+        const relPath = joined.replace(/\.(?:markdown|txt)$/i, '.md');
+        const content = await readUploadedNoteText(f);
+        notes.push({ relPath, content });
+    }
+
+    if (notes.length === 0) {
+        const msg = `No valid .md, .markdown, or .txt files found in folder (skipped ${skipped}).`;
+        reportStatus(msg, 'warning');
+        notifyToast('warning', msg);
+        return;
+    }
+
+    const BATCH_SIZE = 40;
+    const totalBatches = Math.ceil(notes.length / BATCH_SIZE);
+    let lastSync = null;
+    notifyToast('info', `Uploading ${notes.length} note(s) to '${targetVaultId}'...`);
+    for (let i = 0; i < notes.length; i += BATCH_SIZE) {
+        const batch = notes.slice(i, i + BATCH_SIZE);
+        const isFinal = i + BATCH_SIZE >= notes.length;
+        const batchNum = Math.floor(i / BATCH_SIZE) + 1;
+        reportStatus(`Uploading folder batch ${batchNum}/${totalBatches} (${batch.length} notes)...`, 'neutral');
+        const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                vaultId: targetVaultId,
+                ...getEmbedderPayload(getSettings()),
+                notes: batch,
+                sync: isFinal,
+            }),
+        });
+        if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            throw new Error(formatPluginHttpError(resp.status, errText, { endpoint: '/notes/upsert' }));
+        }
+        const data = await resp.json();
+        if (!data.ok) {
+            throw new Error(data.error || 'Folder upload failed');
+        }
+        lastSync = data.sync;
+    }
+
+    const msg = `Imported ${notes.length} folder note(s) into '${targetVaultId}' (${lastSync?.pageCount ?? notes.length} total pages, ${skipped} skipped).`;
+    reportStatus(msg, 'success');
+    notifyToast('success', msg);
+    if (typeof onSuccess === 'function') {
+        await onSuccess(lastSync);
+    } else {
+        await refreshVaultDropdown();
+    }
+}
+
+async function importLorebookFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+    const list = Array.from(files ?? []);
+    if (!list.length) return;
+    let lastData = null;
+    for (let i = 0; i < list.length; i += 1) {
+        const file = list[i];
+        const isFinal = i === list.length - 1;
+        const rawJson = await readUploadedNoteText(file);
+        const parsed = JSON.parse(rawJson);
+        const sourceName = String(file.name || 'lorebook').replace(/\.json$/i, '') || 'lorebook';
+        lastData = await importLorebookPayload({
+            lorebook: parsed,
+            sourceName,
+            subDir: 'lorebook',
+            vaultId,
+            setStatus,
+            onSuccess: isFinal ? onSuccess : async () => {},
+        });
+    }
+    return lastData;
+}
+
+async function importActiveBoundWorldInfo({ vaultId = null, setStatus = null, onSuccess = null } = {}) {
+    const reportStatus = setStatus || defaultDrawerSetStatus;
+    const context = getContext();
+    const charObj = context?.characters?.[context?.characterId];
+    const worldName = String(charObj?.data?.extensions?.world ?? '').trim();
+    const charBook = charObj?.data?.character_book ?? charObj?.character_book ?? null;
+
+    let lorebookPayload = null;
+    let sourceName = '';
+
+    if (worldName) {
+        const wiResp = await fetch('/api/worldinfo/get', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ name: worldName }),
+        });
+        if (wiResp.ok) {
+            const wiData = await wiResp.json();
+            if (wiData && typeof wiData === 'object' && wiData.entries !== undefined) {
+                lorebookPayload = wiData;
+                sourceName = worldName;
+            }
+        } else if (!charBook) {
+            const errText = await wiResp.text().catch(() => '');
+            throw new Error(`World Info fetch HTTP ${wiResp.status}${errText ? `: ${errText}` : ''}`);
+        }
+    }
+
+    if (!lorebookPayload && charBook) {
+        lorebookPayload = charBook;
+        sourceName = String(charBook.name || charObj?.name || 'character-book');
+    }
+
+    if (!lorebookPayload) {
+        const msg = 'No bound World Info or embedded character_book found on active character.';
+        reportStatus(msg, 'warning');
+        notifyToast('warning', msg);
+        return;
+    }
+
+    await importLorebookPayload({
+        lorebook: lorebookPayload,
+        sourceName,
+        subDir: 'lorebook',
+        vaultId,
+        setStatus,
+        onSuccess,
+    });
+}
+
+async function compileDocumentFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+    const list = Array.from(files ?? []);
+    if (!list.length) return;
+    const settings = getSettings();
+    const reportStatus = setStatus || defaultDrawerSetStatus;
+    const targetVaultId = vaultId || getTargetWriteVaultId();
+    let totalEntities = 0;
+    let lastData = null;
+
+    for (let i = 0; i < list.length; i += 1) {
+        const file = list[i];
+        const prefix = list.length > 1 ? `(${i + 1}/${list.length}) ` : '';
+        const compilingMsg = `${prefix}Compiling '${file.name}' into Obsidian Wiki pages...`;
+        reportStatus(compilingMsg, 'neutral');
+        notifyToast('info', compilingMsg);
+        const rawText = await getFileText(file);
+        const resp = await fetch(`${PLUGIN_BASE}/compile`, {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                vaultId: targetVaultId,
+                ...getEmbedderPayload(settings),
+                sourceName: file.name,
+                rawText,
+                apiBaseUrl: settings.compilerApiUrl,
+            }),
+        });
+        if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            throw new Error(
+                formatPluginHttpError(resp.status, errText, {
+                    endpoint: '/compile',
+                    compilerApiUrl: settings.compilerApiUrl,
+                }),
+            );
+        }
+        const data = await resp.json();
+        if (!data.ok) {
+            const errMsg = `Compile failed: ${data.error || 'Unknown error'}`;
+            reportStatus(errMsg, 'error');
+            notifyToast('error', errMsg);
+            return;
+        }
+        totalEntities += Number(data.compiled?.entityCount ?? 0);
+        lastData = data;
+    }
+
+    if (lastData) {
+        const doneMsg = `Compiled ${totalEntities} wiki page(s) into '${targetVaultId}' (${lastData.sync?.sectionCount ?? 0} sections)!`;
+        reportStatus(doneMsg, 'success');
+        notifyToast('success', doneMsg);
+        if (typeof onSuccess === 'function') {
+            await onSuccess(lastData);
+        } else {
+            await refreshVaultDropdown();
+        }
+    }
+}
+
+async function openPluginSetupModal(context = getContext()) {
+    const modalEl = document.createElement('div');
+    modalEl.id = 'st_vault_rag_setup_modal';
+    modalEl.className = 'st-vault-rag-setup-modal st-vault-rag-walkthrough';
+    modalEl.innerHTML = `
+        <div class="st-vault-rag-walkthrough-header">
+            <i class="fa-solid fa-feather-pointed st-vault-rag-walkthrough-icon" aria-hidden="true"></i>
+            <div class="st-vault-rag-walkthrough-heading">
+                <div class="st-vault-rag-walkthrough-title">Finish Setting Up RavenVault</div>
+                <small class="st-vault-rag-hint">
+                    SillyTavern installed the RavenVault browser UI! Enable the companion Server Plugin so RavenVault can index and search your Markdown vaults locally.
+                </small>
+            </div>
+        </div>
+
+        <ol class="st-vault-rag-walkthrough-steps">
+            <li class="st-vault-rag-walkthrough-step">
+                <div class="st-vault-rag-walkthrough-step-label">
+                    <b>1. Install the Server Plugin</b>
+                    <span class="st-vault-rag-hint">(run inside your SillyTavern root folder, where <code>server.js</code> &amp; <code>plugins.js</code> live)</span>
+                </div>
+                <div class="st-vault-rag-code-row">
+                    <code class="st-vault-rag-code-snippet">node plugins.js install https://github.com/cremefriache/RavenVault.git</code>
+                    <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-copy-text="node plugins.js install https://github.com/cremefriache/RavenVault.git">Copy</button>
+                </div>
+            </li>
+            <li class="st-vault-rag-walkthrough-step">
+                <div class="st-vault-rag-walkthrough-step-label">
+                    <b>2. Enable Server Plugins</b>
+                    <span class="st-vault-rag-hint">(in <code>SillyTavern/config.yaml</code>)</span>
+                </div>
+                <div class="st-vault-rag-code-row">
+                    <code class="st-vault-rag-code-snippet">enableServerPlugins: true</code>
+                    <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-copy-text="enableServerPlugins: true">Copy</button>
+                </div>
+            </li>
+            <li class="st-vault-rag-walkthrough-step">
+                <div class="st-vault-rag-walkthrough-step-label">
+                    <b>3. Restart SillyTavern</b>
+                    <span class="st-vault-rag-hint">(requires <code>Node.js v22.5+</code> for built-in SQLite)</span>
+                </div>
+                <small class="st-vault-rag-hint">
+                    Restart <code>node server.js</code>, then click <b>Check Connection &amp; Open RavenVault</b> below.
+                </small>
+            </li>
+        </ol>
+
+        <small id="st_vault_rag_modal_setup_status" class="st-vault-rag-status is-warning" role="status" aria-live="polite">
+            Waiting for RavenVault Server Plugin...
+        </small>
+
+        <div class="st-vault-rag-action-row">
+            <button id="st_vault_rag_modal_recheck_btn" type="button" class="menu_button st-vault-rag-primary-btn">
+                <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
+                <span>Check Connection &amp; Open RavenVault</span>
+            </button>
+        </div>
+    `;
+
+    bindWalkthroughCopyButtons(modalEl);
+
+    const statusEl = modalEl.querySelector('#st_vault_rag_modal_setup_status');
+    const recheckBtn = modalEl.querySelector('#st_vault_rag_modal_recheck_btn');
+    let setupPopup = null;
+    let shouldOpenManagerAfterClose = false;
+
+    recheckBtn?.addEventListener('click', async () => {
+        if (recheckBtn) recheckBtn.disabled = true;
+        setStatusElementState(statusEl, 'Checking connection to RavenVault Server Plugin...', 'neutral');
+        try {
+            const connected = await refreshVaultDropdown({ toastOnReconnect: true, toastOnStillMissing: true });
+            if (connected) {
+                shouldOpenManagerAfterClose = true;
+                if (typeof setupPopup?.completeAffirmative === 'function') {
+                    await setupPopup.completeAffirmative();
+                } else if (typeof setupPopup?.completeCancelled === 'function') {
+                    await setupPopup.completeCancelled();
+                }
+            } else {
+                setStatusElementState(
+                    statusEl,
+                    'Server Plugin still not detected. Confirm SillyTavern was restarted with enableServerPlugins: true (Node v22.5+).',
+                    'warning',
+                );
+            }
+        } finally {
+            if (recheckBtn) recheckBtn.disabled = false;
+        }
+    });
+
+    const popupOptions = {
+        wide: false,
+        large: false,
+        okButton: 'Close',
+        cancelButton: false,
+        allowVerticalScrolling: true,
+        leftAlign: true,
+        defaultResult: null,
+    };
+    const textType = context?.POPUP_TYPE?.TEXT ?? 1;
+    if (typeof context?.Popup === 'function') {
+        setupPopup = new context.Popup(modalEl, textType, '', popupOptions);
+        await setupPopup.show();
+    } else {
+        await context.callGenericPopup(modalEl, textType, '', popupOptions);
+    }
+
+    if (shouldOpenManagerAfterClose && serverPluginAvailable) {
+        await openVaultManagerModal();
+    }
 }
 
 async function openVaultManagerModal() {
@@ -623,34 +1327,98 @@ async function openVaultManagerModal() {
         return;
     }
 
+    if (!serverPluginAvailable) {
+        const reconnected = await refreshVaultDropdown({ toastOnReconnect: true });
+        if (!reconnected) {
+            await openPluginSetupModal(context);
+            return;
+        }
+    }
+
     const modalEl = document.createElement('div');
     modalEl.className = 'st-vault-rag-modal';
     modalEl.innerHTML = `
-        <div class="st-vault-rag-modal-bar">
+        <div class="st-vault-rag-modal-bar st-vault-rag-modal-topbar">
             <label class="checkbox_label st-vault-rag-modal-enable" for="st_vault_rag_modal_enabled" title="Enable or disable passive RavenVault retrieval">
                 <input id="st_vault_rag_modal_enabled" type="checkbox" />
                 <span>Active</span>
             </label>
             <label for="st_vault_rag_modal_vault">Vault:</label>
-            <select id="st_vault_rag_modal_vault" class="text_pole flex1"></select>
-            <input id="st_vault_rag_modal_create_name" type="text" class="text_pole flex1" placeholder="new-vault-id" />
+            <select id="st_vault_rag_modal_vault" class="text_pole flex1" aria-label="Select vault to view or edit"></select>
+            <input id="st_vault_rag_modal_create_name" type="text" class="text_pole flex1" placeholder="new-vault-id" aria-label="New vault ID" />
             <button id="st_vault_rag_modal_create_btn" type="button" class="menu_button">Create Vault</button>
-            <button id="st_vault_rag_modal_delete_vault_btn" type="button" class="menu_button">Delete Vault</button>
+            <button id="st_vault_rag_modal_delete_vault_btn" type="button" class="menu_button st-vault-rag-danger-btn" title="Delete selected vault and all its notes">Delete Vault</button>
         </div>
+
+        <div id="st_vault_rag_modal_context_banner" class="st-vault-rag-context-banner">
+            <div class="st-vault-rag-banner-row">
+                <span id="st_vault_rag_modal_tiers_summary" class="st-vault-rag-banner-item"></span>
+                <span id="st_vault_rag_modal_target_banner" class="st-vault-rag-target-banner"></span>
+                <span class="st-vault-rag-banner-retrieval">
+                    <span id="st_vault_rag_modal_retrieval_summary" class="st-vault-rag-banner-item"></span>
+                    <button id="st_vault_rag_modal_toggle_preview_btn" type="button" class="menu_button st-vault-rag-mini-btn" aria-expanded="false">Last Retrieval</button>
+                </span>
+            </div>
+            <div id="st_vault_rag_modal_last_preview_box" class="st-vault-rag-modal-preview-box" hidden>
+                <textarea id="st_vault_rag_modal_last_preview" class="text_pole st-vault-rag-preview" rows="4" readonly aria-label="Last retrieved lore preview" placeholder="Last retrieved lore preview will appear here..."></textarea>
+            </div>
+        </div>
+
+        <div id="st_vault_rag_modal_import_bar" class="st-vault-rag-import-bar">
+            <span class="st-vault-rag-import-label">Import into selected vault:</span>
+            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_import_md" title="Import one or more .md, .txt, .pdf, .docx, or .epub files directly into the selected vault (0 LLM calls)">
+                <i class="fa-solid fa-file-import" aria-hidden="true"></i> Import Notes / .txt
+            </label>
+            <input id="st_vault_rag_modal_import_md" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.epub" multiple hidden />
+
+            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_import_folder" title="Import an Obsidian or world lore folder (.md and .txt) into the selected vault">
+                <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Import Folder
+            </label>
+            <input id="st_vault_rag_modal_import_folder" type="file" webkitdirectory directory multiple hidden />
+
+            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_import_lorebook" title="Import one or more SillyTavern Lorebook .json files into the selected vault (0 LLM calls)">
+                <i class="fa-solid fa-book" aria-hidden="true"></i> Import Lorebook
+            </label>
+            <input id="st_vault_rag_modal_import_lorebook" type="file" accept=".json" multiple hidden />
+
+            <button id="st_vault_rag_modal_import_active_wi" type="button" class="menu_button st-vault-rag-mini-btn" title="Import active character's bound World Info or Character Book into the selected vault">
+                <i class="fa-solid fa-book-atlas" aria-hidden="true"></i> Import Character WI
+            </button>
+
+            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_compile_doc" title="Optional AI wiki-splitter: send one or more raw documents to your Compiler LLM URL to generate cross-linked Obsidian wiki pages">
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> AI Compile Doc
+            </label>
+            <input id="st_vault_rag_modal_compile_doc" type="file" accept=".txt,.md,.pdf,.docx,.epub" multiple hidden />
+        </div>
+
+        <div id="st_vault_rag_modal_confirm_bar" class="st-vault-rag-confirm-bar" role="alertdialog" aria-live="assertive" hidden>
+            <span id="st_vault_rag_modal_confirm_message" class="st-vault-rag-confirm-message"></span>
+            <div class="st-vault-rag-confirm-actions">
+                <button id="st_vault_rag_modal_confirm_yes_btn" type="button" class="menu_button st-vault-rag-danger-btn" hidden>Confirm Delete</button>
+                <button id="st_vault_rag_modal_confirm_no_btn" type="button" class="menu_button" hidden>Cancel</button>
+                <button id="st_vault_rag_modal_guard_save_btn" type="button" class="menu_button st-vault-rag-primary-btn" hidden>Save &amp; Continue</button>
+                <button id="st_vault_rag_modal_guard_discard_btn" type="button" class="menu_button st-vault-rag-danger-btn" hidden>Discard Changes</button>
+                <button id="st_vault_rag_modal_guard_cancel_btn" type="button" class="menu_button" hidden>Keep Editing</button>
+            </div>
+        </div>
+
         <div class="st-vault-rag-modal-grid">
             <div class="st-vault-rag-modal-pane">
-                <input id="st_vault_rag_modal_filter" type="text" class="text_pole" placeholder="Filter notes by title or path..." />
-                <div id="st_vault_rag_modal_notes_list" class="st-vault-rag-modal-notes-list"></div>
+                <input id="st_vault_rag_modal_filter" type="text" class="text_pole" placeholder="Filter notes by title or path..." aria-label="Filter notes by title or path" autofocus />
+                <div id="st_vault_rag_modal_notes_list" class="st-vault-rag-modal-notes-list" role="list"></div>
             </div>
             <div class="st-vault-rag-modal-pane">
-                <div class="st-vault-rag-modal-bar">
-                    <input id="st_vault_rag_modal_note_path" type="text" class="text_pole flex1" placeholder="folder/note-name.md" />
-                    <button id="st_vault_rag_modal_new_note_btn" type="button" class="menu_button">New Note</button>
-                    <button id="st_vault_rag_modal_save_note_btn" type="button" class="menu_button">Save Note</button>
-                    <button id="st_vault_rag_modal_delete_note_btn" type="button" class="menu_button">Delete Note</button>
+                <div class="st-vault-rag-modal-bar st-vault-rag-editor-path-bar">
+                    <input id="st_vault_rag_modal_note_path" type="text" class="text_pole flex1" placeholder="folder/note-name.md" aria-label="Note relative path" />
+                    <span id="st_vault_rag_modal_dirty_badge" class="st-vault-rag-dirty-badge" data-state="ready" aria-live="polite">Ready</span>
                 </div>
-                <textarea id="st_vault_rag_modal_note_content" class="text_pole st-vault-rag-modal-editor" placeholder="Select a note or enter a path and click Save Note..."></textarea>
-                <small id="st_vault_rag_modal_status" class="st-vault-rag-modal-status"></small>
+                <div class="st-vault-rag-modal-bar st-vault-rag-editor-actions">
+                    <button id="st_vault_rag_modal_new_note_btn" type="button" class="menu_button">New Note</button>
+                    <button id="st_vault_rag_modal_save_note_btn" type="button" class="menu_button st-vault-rag-primary-btn" title="Save note (Ctrl+S / Cmd+S)">Save Note</button>
+                    <button id="st_vault_rag_modal_delete_note_btn" type="button" class="menu_button st-vault-rag-danger-btn" title="Delete active note">Delete Note</button>
+                </div>
+                <textarea id="st_vault_rag_modal_note_content" class="text_pole st-vault-rag-modal-editor" aria-label="Markdown note content" placeholder="Select a note on the left, or click New Note to write a Markdown page..."></textarea>
+                <small id="st_vault_rag_modal_status" class="st-vault-rag-modal-status" role="status" aria-live="polite"></small>
             </div>
         </div>
     `;
@@ -660,9 +1428,32 @@ async function openVaultManagerModal() {
     const createNameInput = modalEl.querySelector('#st_vault_rag_modal_create_name');
     const createBtn = modalEl.querySelector('#st_vault_rag_modal_create_btn');
     const deleteVaultBtn = modalEl.querySelector('#st_vault_rag_modal_delete_vault_btn');
+
+    const tiersSummaryEl = modalEl.querySelector('#st_vault_rag_modal_tiers_summary');
+    const targetBannerEl = modalEl.querySelector('#st_vault_rag_modal_target_banner');
+    const retrievalSummaryEl = modalEl.querySelector('#st_vault_rag_modal_retrieval_summary');
+    const togglePreviewBtn = modalEl.querySelector('#st_vault_rag_modal_toggle_preview_btn');
+    const lastPreviewBox = modalEl.querySelector('#st_vault_rag_modal_last_preview_box');
+    const lastPreviewEl = modalEl.querySelector('#st_vault_rag_modal_last_preview');
+
+    const modalImportMdInput = modalEl.querySelector('#st_vault_rag_modal_import_md');
+    const modalImportFolderInput = modalEl.querySelector('#st_vault_rag_modal_import_folder');
+    const modalImportLorebookInput = modalEl.querySelector('#st_vault_rag_modal_import_lorebook');
+    const modalImportActiveWiBtn = modalEl.querySelector('#st_vault_rag_modal_import_active_wi');
+    const modalCompileDocInput = modalEl.querySelector('#st_vault_rag_modal_compile_doc');
+
+    const confirmBar = modalEl.querySelector('#st_vault_rag_modal_confirm_bar');
+    const confirmMsgEl = modalEl.querySelector('#st_vault_rag_modal_confirm_message');
+    const confirmYesBtn = modalEl.querySelector('#st_vault_rag_modal_confirm_yes_btn');
+    const confirmNoBtn = modalEl.querySelector('#st_vault_rag_modal_confirm_no_btn');
+    const guardSaveBtn = modalEl.querySelector('#st_vault_rag_modal_guard_save_btn');
+    const guardDiscardBtn = modalEl.querySelector('#st_vault_rag_modal_guard_discard_btn');
+    const guardCancelBtn = modalEl.querySelector('#st_vault_rag_modal_guard_cancel_btn');
+
     const filterInput = modalEl.querySelector('#st_vault_rag_modal_filter');
     const notesListEl = modalEl.querySelector('#st_vault_rag_modal_notes_list');
     const notePathInput = modalEl.querySelector('#st_vault_rag_modal_note_path');
+    const dirtyBadgeEl = modalEl.querySelector('#st_vault_rag_modal_dirty_badge');
     const noteContentEl = modalEl.querySelector('#st_vault_rag_modal_note_content');
     const newNoteBtn = modalEl.querySelector('#st_vault_rag_modal_new_note_btn');
     const saveNoteBtn = modalEl.querySelector('#st_vault_rag_modal_save_note_btn');
@@ -671,23 +1462,185 @@ async function openVaultManagerModal() {
 
     let currentVaultId = getTargetWriteVaultId(context);
     let currentNotes = [];
+    let baselinePath = '';
+    let baselineContent = '';
+    let loadedRelPath = '';
+    let isBusy = false;
+    let isSaving = false;
+    let pendingConfirmAction = null;
+    let activePopup = null;
+    let bypassClosingGuard = false;
+
+    const isEditorDirty = () => (
+        String(notePathInput?.value ?? '') !== baselinePath
+        || String(noteContentEl?.value ?? '') !== baselineContent
+    );
+
+    function setModalStatus(msg, state = 'neutral') {
+        setStatusElementState(modalStatusEl, msg, state);
+    }
+
+    function syncDirtyBadge() {
+        if (!dirtyBadgeEl) return;
+        let state = 'ready';
+        let label = 'Ready';
+        if (isSaving) {
+            state = 'saving';
+            label = 'Saving...';
+        } else if (isEditorDirty()) {
+            state = 'dirty';
+            label = 'Unsaved changes';
+        } else if (loadedRelPath) {
+            state = 'saved';
+            label = 'Saved';
+        }
+        dirtyBadgeEl.dataset.state = state;
+        dirtyBadgeEl.textContent = label;
+    }
+
+    function syncModalActionStates() {
+        const hasNotePath = Boolean(String(notePathInput?.value ?? '').trim());
+        const canDeleteVault = Boolean(
+            currentVaultId
+            && currentVaultId !== 'none'
+            && cachedVaultList.length > 0
+            && cachedVaultList.includes(currentVaultId),
+        );
+        if (deleteNoteBtn && 'disabled' in deleteNoteBtn) {
+            deleteNoteBtn.disabled = isBusy || !hasNotePath;
+        }
+        if (deleteVaultBtn && 'disabled' in deleteVaultBtn) {
+            deleteVaultBtn.disabled = isBusy || !canDeleteVault;
+        }
+        if (saveNoteBtn && 'disabled' in saveNoteBtn) {
+            saveNoteBtn.disabled = isBusy;
+        }
+        if (newNoteBtn && 'disabled' in newNoteBtn) {
+            newNoteBtn.disabled = isBusy;
+        }
+        if (createBtn && 'disabled' in createBtn) {
+            createBtn.disabled = isBusy;
+        }
+        if (vaultSelect && 'disabled' in vaultSelect) {
+            vaultSelect.disabled = isBusy;
+        }
+        if (modalImportActiveWiBtn && 'disabled' in modalImportActiveWiBtn) {
+            modalImportActiveWiBtn.disabled = isBusy;
+        }
+    }
+
+    function setModalBusy(nextBusy) {
+        isBusy = Boolean(nextBusy);
+        syncModalActionStates();
+    }
+
+    function refreshModalContextBanner(ctx = getContext()) {
+        if (tiersSummaryEl) {
+            tiersSummaryEl.textContent = `Active chat tiers: ${formatTierChainText(ctx)}`;
+        }
+        if (targetBannerEl) {
+            const writeLabel = currentVaultId && currentVaultId !== 'none'
+                ? currentVaultId
+                : `${getTargetWriteVaultId(ctx)} (new)`;
+            targetBannerEl.textContent = `Importing into: ${writeLabel}`;
+        }
+        if (retrievalSummaryEl) {
+            retrievalSummaryEl.textContent = formatRetrievalSummary(lastQueryMeta);
+        }
+        if (lastPreviewEl) {
+            lastPreviewEl.value = lastQueryMeta.text || formatGatedPreviewValue(lastQueryMeta);
+        }
+    }
+
+    function closeConfirmBar({ restoreFocus = false } = {}) {
+        const returnFocusTo = pendingConfirmAction?.returnFocusTo ?? null;
+        pendingConfirmAction = null;
+        setElementHidden(confirmBar, true);
+        setElementHidden(confirmYesBtn, true);
+        setElementHidden(confirmNoBtn, true);
+        setElementHidden(guardSaveBtn, true);
+        setElementHidden(guardDiscardBtn, true);
+        setElementHidden(guardCancelBtn, true);
+        if (restoreFocus && typeof returnFocusTo?.focus === 'function') {
+            returnFocusTo.focus();
+        }
+    }
+
+    function openDeleteConfirm({ type, message, returnFocusTo, onConfirm }) {
+        closeConfirmBar();
+        pendingConfirmAction = { mode: type, returnFocusTo, onConfirm };
+        if (confirmMsgEl) confirmMsgEl.textContent = message;
+        setElementHidden(confirmYesBtn, false);
+        setElementHidden(confirmNoBtn, false);
+        setElementHidden(guardSaveBtn, true);
+        setElementHidden(guardDiscardBtn, true);
+        setElementHidden(guardCancelBtn, true);
+        setElementHidden(confirmBar, false);
+        confirmNoBtn?.focus?.();
+    }
+
+    function openUnsavedGuard({ closeMode = false, returnFocusTo = null, onProceed }) {
+        closeConfirmBar();
+        pendingConfirmAction = { mode: 'unsaved-guard', closeMode, returnFocusTo, onProceed };
+        const label = String(notePathInput?.value ?? '').trim() || loadedRelPath || 'this note';
+        if (confirmMsgEl) {
+            confirmMsgEl.textContent = `You have unsaved changes in '${label}'.`;
+        }
+        if (guardSaveBtn) {
+            guardSaveBtn.textContent = closeMode ? 'Save & Close' : 'Save & Continue';
+        }
+        setElementHidden(confirmYesBtn, true);
+        setElementHidden(confirmNoBtn, true);
+        setElementHidden(guardSaveBtn, false);
+        setElementHidden(guardDiscardBtn, false);
+        setElementHidden(guardCancelBtn, false);
+        setElementHidden(confirmBar, false);
+        guardCancelBtn?.focus?.();
+    }
+
+    function guardUnsavedIfNeeded(_actionLabel, onProceed, returnFocusTo = null) {
+        if (!isEditorDirty()) {
+            return Promise.resolve(onProceed());
+        }
+        openUnsavedGuard({
+            returnFocusTo,
+            onProceed,
+        });
+        return undefined;
+    }
 
     if (modalEnabledCheckbox) {
         modalEnabledCheckbox.checked = Boolean(settings.enabled);
         modalEnabledCheckbox.addEventListener('change', () => {
             const next = setMasterEnabled(Boolean(modalEnabledCheckbox.checked));
-            setModalStatus(`RavenVault retrieval ${next ? 'enabled' : 'disabled'}.`);
+            setModalStatus(`RavenVault retrieval ${next ? 'enabled' : 'disabled'}.`, 'neutral');
         });
     }
 
-    function setModalStatus(msg) {
-        if (modalStatusEl) modalStatusEl.textContent = msg;
+    if (togglePreviewBtn && lastPreviewBox) {
+        togglePreviewBtn.addEventListener('click', () => {
+            const isCurrentlyHidden = Boolean(lastPreviewBox.hidden);
+            setElementHidden(lastPreviewBox, !isCurrentlyHidden);
+            togglePreviewBtn.setAttribute('aria-expanded', isCurrentlyHidden ? 'true' : 'false');
+            refreshModalContextBanner();
+        });
     }
 
     function renderVaultSelectOptions(vaults, selected) {
         if (!vaultSelect) return;
         vaultSelect.innerHTML = '';
-        const list = [...new Set([...(Array.isArray(vaults) ? vaults : []), selected].filter(Boolean))];
+        const baseList = Array.isArray(vaults) ? vaults.filter(Boolean) : [];
+        if (baseList.length === 0 && (!selected || selected === 'none')) {
+            const opt = document.createElement('option');
+            opt.value = 'none';
+            opt.textContent = '(No vaults)';
+            opt.selected = true;
+            vaultSelect.appendChild(opt);
+            vaultSelect.value = 'none';
+            syncModalActionStates();
+            return;
+        }
+        const list = [...new Set([...baseList, selected].filter(v => v && v !== 'none'))];
         for (const v of list) {
             const opt = document.createElement('option');
             opt.value = v;
@@ -696,6 +1649,110 @@ async function openVaultManagerModal() {
             vaultSelect.appendChild(opt);
         }
         vaultSelect.value = selected;
+        syncModalActionStates();
+    }
+
+    async function loadNoteIntoEditor(relPath) {
+        closeConfirmBar();
+        try {
+            setModalStatus(`Loading ${relPath}...`, 'neutral');
+            const resp = await fetch(`${PLUGIN_BASE}/notes/read`, {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({
+                    vaultId: currentVaultId,
+                    relPath,
+                    ...getEmbedderPayload(getSettings()),
+                }),
+            });
+            if (!resp.ok) {
+                throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+            }
+            const data = await resp.json();
+            const savedPath = data.relPath || relPath;
+            const savedContent = data.content ?? '';
+            if (notePathInput) notePathInput.value = savedPath;
+            if (noteContentEl) noteContentEl.value = savedContent;
+            baselinePath = savedPath;
+            baselineContent = savedContent;
+            loadedRelPath = savedPath;
+            renderNotesList();
+            syncDirtyBadge();
+            syncModalActionStates();
+            setModalStatus(`Loaded ${savedPath}.`, 'neutral');
+        } catch (err) {
+            setModalStatus(`Read failed: ${err.message}`, 'error');
+            notifyToast('error', `Read failed: ${err.message}`);
+        }
+    }
+
+    function startNewNoteDraft() {
+        closeConfirmBar();
+        if (notePathInput) {
+            notePathInput.value = '';
+            notePathInput.focus();
+        }
+        if (noteContentEl) {
+            noteContentEl.value = NEW_NOTE_TEMPLATE;
+        }
+        baselinePath = '';
+        baselineContent = NEW_NOTE_TEMPLATE;
+        loadedRelPath = '';
+        renderNotesList();
+        syncDirtyBadge();
+        syncModalActionStates();
+        setModalStatus('Enter a .md path (e.g. lore/new-note.md) and press Ctrl+S or click Save Note.', 'neutral');
+    }
+
+    async function saveActiveModalNote() {
+        const relPath = String(notePathInput?.value ?? '').trim();
+        const content = String(noteContentEl?.value ?? '');
+        if (!relPath) {
+            setModalStatus('Enter a note path (e.g. lore/entry.md) before saving.', 'warning');
+            notePathInput?.focus?.();
+            return false;
+        }
+        const targetVaultId = currentVaultId && currentVaultId !== 'none'
+            ? currentVaultId
+            : getTargetWriteVaultId();
+        isSaving = true;
+        syncDirtyBadge();
+        setModalBusy(true);
+        try {
+            const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: JSON.stringify({
+                    vaultId: targetVaultId,
+                    relPath,
+                    content,
+                    ...getEmbedderPayload(getSettings()),
+                }),
+            });
+            if (!resp.ok) {
+                throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+            }
+            const data = await resp.json();
+            const savedRel = data.written?.[0] || relPath;
+            if (notePathInput) notePathInput.value = savedRel;
+            baselinePath = savedRel;
+            baselineContent = content;
+            loadedRelPath = savedRel;
+            isSaving = false;
+            syncDirtyBadge();
+            notifyToast('success', `Saved '${savedRel}' in '${targetVaultId}'.`);
+            await reloadModalAll(targetVaultId);
+            setModalStatus(`Saved '${savedRel}'.`, 'success');
+            return true;
+        } catch (err) {
+            setModalStatus(`Save failed: ${err.message}`, 'error');
+            notifyToast('error', `Save failed: ${err.message}`);
+            return false;
+        } finally {
+            isSaving = false;
+            setModalBusy(false);
+            syncDirtyBadge();
+        }
     }
 
     function renderNotesList() {
@@ -710,25 +1767,121 @@ async function openVaultManagerModal() {
             )
             : currentNotes;
 
+        if (currentNotes.length === 0) {
+            const emptyCard = document.createElement('div');
+            emptyCard.id = 'st_vault_rag_modal_empty_state';
+            emptyCard.className = 'st-vault-rag-empty-card';
+
+            const heading = document.createElement('div');
+            heading.className = 'st-vault-rag-empty-title';
+            heading.textContent = 'This vault has no notes yet';
+
+            const desc = document.createElement('p');
+            desc.className = 'st-vault-rag-empty-desc';
+            const displayVault = currentVaultId && currentVaultId !== 'none'
+                ? currentVaultId
+                : getTargetWriteVaultId();
+            desc.textContent = `Create a Markdown note or import .md/.txt/.pdf/.docx files, an Obsidian folder, or a SillyTavern Lorebook into '${displayVault}'.`;
+
+            const ctaStack = document.createElement('div');
+            ctaStack.className = 'st-vault-rag-empty-actions';
+
+            const emptyNewBtn = document.createElement('button');
+            emptyNewBtn.id = 'st_vault_rag_modal_empty_new_note_btn';
+            emptyNewBtn.type = 'button';
+            emptyNewBtn.className = 'menu_button st-vault-rag-primary-btn';
+            emptyNewBtn.textContent = 'Create First Note';
+            emptyNewBtn.addEventListener('click', () => {
+                if (isEditorDirty()) {
+                    openUnsavedGuard({
+                        returnFocusTo: emptyNewBtn,
+                        onProceed: () => startNewNoteDraft(),
+                    });
+                    return;
+                }
+                startNewNoteDraft();
+            });
+
+            const emptyNotesBtn = document.createElement('button');
+            emptyNotesBtn.id = 'st_vault_rag_modal_empty_import_md_btn';
+            emptyNotesBtn.type = 'button';
+            emptyNotesBtn.className = 'menu_button';
+            emptyNotesBtn.textContent = 'Import Notes / .txt';
+            emptyNotesBtn.addEventListener('click', () => {
+                modalImportMdInput?.click?.();
+            });
+
+            const emptyFolderBtn = document.createElement('button');
+            emptyFolderBtn.id = 'st_vault_rag_modal_empty_import_folder_btn';
+            emptyFolderBtn.type = 'button';
+            emptyFolderBtn.className = 'menu_button';
+            emptyFolderBtn.textContent = 'Import Obsidian Folder';
+            emptyFolderBtn.addEventListener('click', () => {
+                modalImportFolderInput?.click?.();
+            });
+
+            const emptyLorebookBtn = document.createElement('button');
+            emptyLorebookBtn.id = 'st_vault_rag_modal_empty_import_lorebook_btn';
+            emptyLorebookBtn.type = 'button';
+            emptyLorebookBtn.className = 'menu_button';
+            emptyLorebookBtn.textContent = 'Import Lorebook .json';
+            emptyLorebookBtn.addEventListener('click', () => {
+                modalImportLorebookInput?.click?.();
+            });
+
+            ctaStack.appendChild(emptyNewBtn);
+            ctaStack.appendChild(emptyNotesBtn);
+            ctaStack.appendChild(emptyFolderBtn);
+            ctaStack.appendChild(emptyLorebookBtn);
+
+            emptyCard.appendChild(heading);
+            emptyCard.appendChild(desc);
+            emptyCard.appendChild(ctaStack);
+            notesListEl.appendChild(emptyCard);
+            return;
+        }
+
         if (filtered.length === 0) {
+            const mismatchBox = document.createElement('div');
+            mismatchBox.className = 'st-vault-rag-filter-empty';
+
             const emptyMsg = document.createElement('div');
             emptyMsg.className = 'st-vault-rag-modal-status';
-            emptyMsg.textContent = currentNotes.length === 0 ? 'No notes in this vault yet.' : 'No notes match the filter.';
-            notesListEl.appendChild(emptyMsg);
+            emptyMsg.textContent = 'No notes match the filter.';
+
+            const clearBtn = document.createElement('button');
+            clearBtn.id = 'st_vault_rag_modal_clear_filter_btn';
+            clearBtn.type = 'button';
+            clearBtn.className = 'menu_button st-vault-rag-mini-btn';
+            clearBtn.textContent = 'Clear filter';
+            clearBtn.addEventListener('click', () => {
+                if (filterInput) {
+                    filterInput.value = '';
+                    filterInput.focus();
+                }
+                renderNotesList();
+            });
+
+            mismatchBox.appendChild(emptyMsg);
+            mismatchBox.appendChild(clearBtn);
+            notesListEl.appendChild(mismatchBox);
             return;
         }
 
         for (const note of filtered) {
             const relPath = String(note.rel_path ?? '');
+            const isActive = Boolean(loadedRelPath && relPath === loadedRelPath);
             const row = document.createElement('div');
-            row.className = `st-vault-rag-note-row${note.disabled ? ' is-disabled' : ''}`;
+            row.className = `st-vault-rag-note-row${note.disabled ? ' is-disabled' : ''}${isActive ? ' is-active' : ''}`;
             row.dataset.relPath = relPath;
+            row.setAttribute('role', 'listitem');
 
             const toggle = document.createElement('input');
             toggle.type = 'checkbox';
             toggle.className = 'st-vault-rag-note-toggle';
             toggle.dataset.relPath = relPath;
             toggle.checked = !note.disabled;
+            toggle.setAttribute('aria-label', `Enable ${relPath} in retrieval`);
             toggle.title = note.disabled ? 'Disabled in ST RAG (.meta.json)' : 'Enabled in ST RAG';
             toggle.addEventListener('change', async () => {
                 const nextDisabled = !toggle.checked;
@@ -750,10 +1903,10 @@ async function openVaultManagerModal() {
                     note.disabled = Boolean(data.disabled);
                     row.classList.toggle('is-disabled', note.disabled);
                     toggle.checked = !note.disabled;
-                    setModalStatus(`${relPath}: ${note.disabled ? 'disabled' : 'enabled'} for RAG.`);
+                    setModalStatus(`${relPath}: ${note.disabled ? 'disabled' : 'enabled'} for RAG.`, 'neutral');
                 } catch (err) {
                     toggle.checked = !nextDisabled;
-                    setModalStatus(`Toggle failed: ${err.message}`);
+                    setModalStatus(`Toggle failed: ${err.message}`, 'error');
                     notifyToast('error', `Toggle failed: ${err.message}`);
                 }
             });
@@ -762,6 +1915,9 @@ async function openVaultManagerModal() {
             selectBtn.type = 'button';
             selectBtn.className = 'st-vault-rag-note-select';
             selectBtn.dataset.relPath = relPath;
+            if (isActive) {
+                selectBtn.setAttribute('aria-current', 'true');
+            }
 
             const titleSpan = document.createElement('span');
             titleSpan.className = 'st-vault-rag-note-title';
@@ -774,28 +1930,14 @@ async function openVaultManagerModal() {
             selectBtn.appendChild(titleSpan);
             selectBtn.appendChild(pathSpan);
             selectBtn.addEventListener('click', async () => {
-                try {
-                    setModalStatus(`Loading ${relPath}...`);
-                    const resp = await fetch(`${PLUGIN_BASE}/notes/read`, {
-                        method: 'POST',
-                        headers: getRequestHeaders(),
-                        body: JSON.stringify({
-                            vaultId: currentVaultId,
-                            relPath,
-                            ...getEmbedderPayload(getSettings()),
-                        }),
+                if (isEditorDirty()) {
+                    openUnsavedGuard({
+                        returnFocusTo: selectBtn,
+                        onProceed: () => loadNoteIntoEditor(relPath),
                     });
-                    if (!resp.ok) {
-                        throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
-                    }
-                    const data = await resp.json();
-                    if (notePathInput) notePathInput.value = data.relPath || relPath;
-                    if (noteContentEl) noteContentEl.value = data.content ?? '';
-                    setModalStatus(`Loaded ${data.relPath || relPath}.`);
-                } catch (err) {
-                    setModalStatus(`Read failed: ${err.message}`);
-                    notifyToast('error', `Read failed: ${err.message}`);
+                    return;
                 }
+                await loadNoteIntoEditor(relPath);
             });
 
             row.appendChild(toggle);
@@ -813,8 +1955,20 @@ async function openVaultManagerModal() {
     }
 
     async function loadModalNotes() {
+        if (cachedVaultList.length === 0 || !currentVaultId || currentVaultId === 'none') {
+            currentNotes = [];
+            renderNotesList();
+            syncModalActionStates();
+            setModalStatus(
+                cachedVaultList.length === 0
+                    ? 'No vaults exist yet. Create a vault or import notes to begin.'
+                    : 'No vault selected.',
+                'neutral',
+            );
+            return;
+        }
         try {
-            setModalStatus(`Loading notes for '${currentVaultId}'...`);
+            setModalStatus(`Loading notes for '${currentVaultId}'...`, 'neutral');
             const resp = await fetch(`${PLUGIN_BASE}/notes/list`, {
                 method: 'POST',
                 headers: getRequestHeaders(),
@@ -829,164 +1983,424 @@ async function openVaultManagerModal() {
             const data = await resp.json();
             currentNotes = Array.isArray(data.notes) ? data.notes : [];
             renderNotesList();
-            setModalStatus(`Loaded ${currentNotes.length} note(s) from '${currentVaultId}'.`);
+            syncModalActionStates();
+            setModalStatus(`Loaded ${currentNotes.length} note(s) from '${currentVaultId}'.`, 'neutral');
         } catch (err) {
             currentNotes = [];
             renderNotesList();
-            setModalStatus(`Failed to load notes: ${err.message}`);
+            syncModalActionStates();
+            setModalStatus(`Failed to load notes: ${err.message}`, 'error');
         }
+    }
+
+    async function switchModalVault(nextVaultId) {
+        closeConfirmBar();
+        currentVaultId = String(nextVaultId || 'none');
+        if (vaultSelect) vaultSelect.value = currentVaultId;
+        if (notePathInput) notePathInput.value = '';
+        if (noteContentEl) noteContentEl.value = '';
+        baselinePath = '';
+        baselineContent = '';
+        loadedRelPath = '';
+        syncDirtyBadge();
+        syncModalActionStates();
+        refreshModalContextBanner();
+        await loadModalNotes();
     }
 
     async function reloadModalAll(preferredVault = currentVaultId) {
         await refreshVaultDropdown();
-        if (preferredVault && (cachedVaultList.includes(preferredVault) || cachedVaultList.length === 0)) {
+        if (cachedVaultList.length === 0) {
+            currentVaultId = 'none';
+        } else if (preferredVault && cachedVaultList.includes(preferredVault)) {
             currentVaultId = preferredVault;
-        } else if (cachedVaultList.length > 0) {
-            currentVaultId = cachedVaultList[0];
         } else {
-            currentVaultId = preferredVault || 'default';
+            currentVaultId = cachedVaultList[0];
         }
         renderVaultSelectOptions(cachedVaultList, currentVaultId);
+        refreshModalContextBanner();
+        syncModalActionStates();
         await loadModalNotes();
     }
 
+    activeModalRefreshBanner = ctx => refreshModalContextBanner(ctx);
+
     vaultSelect?.addEventListener('change', async () => {
-        currentVaultId = String(vaultSelect.value || 'default');
-        if (notePathInput) notePathInput.value = '';
-        if (noteContentEl) noteContentEl.value = '';
-        await loadModalNotes();
+        const nextVault = String(vaultSelect.value || 'default');
+        if (nextVault === currentVaultId) return;
+        if (isEditorDirty()) {
+            vaultSelect.value = currentVaultId;
+            openUnsavedGuard({
+                returnFocusTo: vaultSelect,
+                onProceed: () => switchModalVault(nextVault),
+            });
+            return;
+        }
+        await switchModalVault(nextVault);
     });
 
     filterInput?.addEventListener('input', () => {
         renderNotesList();
     });
 
-    createBtn?.addEventListener('click', async () => {
-        const newVaultId = String(createNameInput?.value ?? '').trim();
-        if (!newVaultId) {
-            setModalStatus('Enter a vault name to create.');
-            return;
+    notePathInput?.addEventListener('input', () => {
+        if (pendingConfirmAction?.mode === 'delete-note' || pendingConfirmAction?.mode === 'delete-vault') {
+            closeConfirmBar();
         }
-        try {
-            const resp = await fetch(`${PLUGIN_BASE}/vaults`, {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    action: 'create',
-                    vaultId: newVaultId,
-                    ...getEmbedderPayload(getSettings()),
-                }),
-            });
-            if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+        syncDirtyBadge();
+        syncModalActionStates();
+    });
+
+    noteContentEl?.addEventListener('input', () => {
+        syncDirtyBadge();
+    });
+
+    noteContentEl?.addEventListener('keydown', async (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && String(ev.key || '').toLowerCase() === 's') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (!isBusy) {
+                await saveActiveModalNote();
             }
-            if (createNameInput) createNameInput.value = '';
-            notifyToast('success', `Created vault '${newVaultId}'.`);
-            await reloadModalAll(newVaultId);
-        } catch (err) {
-            setModalStatus(`Create vault failed: ${err.message}`);
-            notifyToast('error', `Create vault failed: ${err.message}`);
         }
     });
 
-    deleteVaultBtn?.addEventListener('click', async () => {
-        const target = String(vaultSelect?.value || currentVaultId || '').trim();
-        if (!target) return;
-        try {
-            const resp = await fetch(`${PLUGIN_BASE}/vaults`, {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    action: 'delete',
-                    vaultId: target,
-                }),
-            });
-            if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
-            }
-            if (notePathInput) notePathInput.value = '';
-            if (noteContentEl) noteContentEl.value = '';
-            notifyToast('success', `Deleted vault '${target}'.`);
-            await reloadModalAll('');
-        } catch (err) {
-            setModalStatus(`Delete vault failed: ${err.message}`);
-            notifyToast('error', `Delete vault failed: ${err.message}`);
+    async function handleCreateVault() {
+        const newVaultId = String(createNameInput?.value ?? '').trim();
+        if (!newVaultId) {
+            setModalStatus('Enter a vault name to create (letters, numbers, _, -).', 'warning');
+            createNameInput?.focus?.();
+            return;
         }
+        if (!SAFE_VAULT_ID_RE.test(newVaultId)) {
+            setModalStatus('Invalid vault ID. Use 1\u201364 letters, numbers, underscores (_), or hyphens (-).', 'error');
+            createNameInput?.focus?.();
+            return;
+        }
+        await guardUnsavedIfNeeded('create a new vault', async () => {
+            closeConfirmBar();
+            setModalBusy(true);
+            try {
+                const resp = await fetch(`${PLUGIN_BASE}/vaults`, {
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                    body: JSON.stringify({
+                        action: 'create',
+                        vaultId: newVaultId,
+                        ...getEmbedderPayload(getSettings()),
+                    }),
+                });
+                if (!resp.ok) {
+                    throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+                }
+                if (createNameInput) createNameInput.value = '';
+                baselinePath = '';
+                baselineContent = '';
+                loadedRelPath = '';
+                if (notePathInput) notePathInput.value = '';
+                if (noteContentEl) noteContentEl.value = '';
+                syncDirtyBadge();
+                notifyToast('success', `Created vault '${newVaultId}'.`);
+                await reloadModalAll(newVaultId);
+                setModalStatus(`Created vault '${newVaultId}'.`, 'success');
+            } catch (err) {
+                setModalStatus(`Create vault failed: ${err.message}`, 'error');
+                notifyToast('error', `Create vault failed: ${err.message}`);
+            } finally {
+                setModalBusy(false);
+            }
+        }, createBtn);
+    }
+
+    createBtn?.addEventListener('click', handleCreateVault);
+    createNameInput?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+            ev.preventDefault();
+            void handleCreateVault();
+        }
+    });
+
+    deleteVaultBtn?.addEventListener('click', () => {
+        const target = String(vaultSelect?.value || currentVaultId || '').trim();
+        if (!target || target === 'none' || !cachedVaultList.includes(target)) return;
+        openDeleteConfirm({
+            type: 'delete-vault',
+            message: `Delete vault '${target}' and all its notes? This cannot be undone.`,
+            returnFocusTo: deleteVaultBtn,
+            onConfirm: async () => {
+                setModalBusy(true);
+                try {
+                    const resp = await fetch(`${PLUGIN_BASE}/vaults`, {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({
+                            action: 'delete',
+                            vaultId: target,
+                        }),
+                    });
+                    if (!resp.ok) {
+                        throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+                    }
+                    const remainingVaults = cachedVaultList.filter(v => v !== target);
+                    const liveSettings = getSettings();
+                    let settingsChanged = false;
+                    if (liveSettings.globalVaultId === target) {
+                        const fallbackGlobal = remainingVaults[0] || 'none';
+                        liveSettings.globalVaultId = fallbackGlobal;
+                        liveSettings.vaultId = fallbackGlobal;
+                        settingsChanged = true;
+                    }
+                    for (const [key, val] of Object.entries(liveSettings.characterVaults || {})) {
+                        if (val === target) {
+                            delete liveSettings.characterVaults[key];
+                            settingsChanged = true;
+                        }
+                    }
+                    for (const [key, val] of Object.entries(liveSettings.groupVaults || {})) {
+                        if (val === target) {
+                            delete liveSettings.groupVaults[key];
+                            settingsChanged = true;
+                        }
+                    }
+                    if (settingsChanged) {
+                        saveSettingsDebounced();
+                    }
+                    const liveContext = getContext();
+                    if (liveContext?.chatMetadata?.st_vault_rag_vault === target) {
+                        delete liveContext.chatMetadata.st_vault_rag_vault;
+                        if (typeof liveContext.saveMetadata === 'function') {
+                            await liveContext.saveMetadata();
+                        }
+                    }
+
+                    if (notePathInput) notePathInput.value = '';
+                    if (noteContentEl) noteContentEl.value = '';
+                    baselinePath = '';
+                    baselineContent = '';
+                    loadedRelPath = '';
+                    currentNotes = [];
+                    syncDirtyBadge();
+                    notifyToast('success', `Deleted vault '${target}'.`);
+                    await reloadModalAll('');
+                    setModalStatus(`Deleted vault '${target}'.`, 'success');
+                } catch (err) {
+                    setModalStatus(`Delete vault failed: ${err.message}`, 'error');
+                    notifyToast('error', `Delete vault failed: ${err.message}`);
+                } finally {
+                    setModalBusy(false);
+                }
+            },
+        });
     });
 
     newNoteBtn?.addEventListener('click', () => {
-        if (notePathInput) {
-            notePathInput.value = '';
-            notePathInput.focus();
+        if (isEditorDirty()) {
+            openUnsavedGuard({
+                returnFocusTo: newNoteBtn,
+                onProceed: () => startNewNoteDraft(),
+            });
+            return;
         }
-        if (noteContentEl) {
-            noteContentEl.value = '---\ntitle: ""\ntype: lore\nvisibility: public\n---\n\n';
-        }
-        setModalStatus('Enter a .md path (e.g. lore/new-note.md) and click Save Note.');
+        startNewNoteDraft();
     });
 
     saveNoteBtn?.addEventListener('click', async () => {
-        const relPath = String(notePathInput?.value ?? '').trim();
-        const content = String(noteContentEl?.value ?? '');
-        if (!relPath) {
-            setModalStatus('Enter a note path (e.g. lore/entry.md) before saving.');
+        await saveActiveModalNote();
+    });
+
+    deleteNoteBtn?.addEventListener('click', () => {
+        const targetVaultId = currentVaultId;
+        const targetRelPath = String(notePathInput?.value ?? '').trim();
+        if (!targetRelPath) {
+            setModalStatus('Select or enter a note path to delete.', 'warning');
+            notePathInput?.focus?.();
             return;
         }
-        try {
-            const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    vaultId: currentVaultId,
-                    relPath,
-                    content,
-                    ...getEmbedderPayload(getSettings()),
-                }),
-            });
-            if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
-            }
-            const data = await resp.json();
-            const savedRel = data.written?.[0] || relPath;
-            if (notePathInput) notePathInput.value = savedRel;
-            notifyToast('success', `Saved '${savedRel}' in '${currentVaultId}'.`);
-            await reloadModalAll(currentVaultId);
-            setModalStatus(`Saved '${savedRel}'.`);
-        } catch (err) {
-            setModalStatus(`Save failed: ${err.message}`);
-            notifyToast('error', `Save failed: ${err.message}`);
+        if (!targetVaultId || targetVaultId === 'none') {
+            setModalStatus('No vault selected.', 'warning');
+            return;
+        }
+        openDeleteConfirm({
+            type: 'delete-note',
+            message: `Delete note '${targetRelPath}' from '${targetVaultId}'? This cannot be undone.`,
+            returnFocusTo: deleteNoteBtn,
+            onConfirm: async () => {
+                setModalBusy(true);
+                try {
+                    const resp = await fetch(`${PLUGIN_BASE}/notes/delete`, {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({
+                            vaultId: targetVaultId,
+                            relPath: targetRelPath,
+                            ...getEmbedderPayload(getSettings()),
+                        }),
+                    });
+                    if (!resp.ok) {
+                        throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+                    }
+                    if (targetVaultId === currentVaultId) {
+                        if (notePathInput) notePathInput.value = '';
+                        if (noteContentEl) noteContentEl.value = '';
+                        baselinePath = '';
+                        baselineContent = '';
+                        loadedRelPath = '';
+                        syncDirtyBadge();
+                    }
+                    notifyToast('success', `Deleted '${targetRelPath}' from '${targetVaultId}'.`);
+                    await reloadModalAll(currentVaultId);
+                    setModalStatus(`Deleted '${targetRelPath}'.`, 'success');
+                } catch (err) {
+                    setModalStatus(`Delete failed: ${err.message}`, 'error');
+                    notifyToast('error', `Delete failed: ${err.message}`);
+                } finally {
+                    setModalBusy(false);
+                }
+            },
+        });
+    });
+
+    confirmNoBtn?.addEventListener('click', () => {
+        closeConfirmBar({ restoreFocus: true });
+    });
+
+    confirmYesBtn?.addEventListener('click', async () => {
+        const action = pendingConfirmAction;
+        closeConfirmBar();
+        if (typeof action?.onConfirm === 'function') {
+            await action.onConfirm();
         }
     });
 
-    deleteNoteBtn?.addEventListener('click', async () => {
-        const relPath = String(notePathInput?.value ?? '').trim();
-        if (!relPath) {
-            setModalStatus('Select or enter a note path to delete.');
-            return;
-        }
-        try {
-            const resp = await fetch(`${PLUGIN_BASE}/notes/delete`, {
-                method: 'POST',
-                headers: getRequestHeaders(),
-                body: JSON.stringify({
-                    vaultId: currentVaultId,
-                    relPath,
-                    ...getEmbedderPayload(getSettings()),
-                }),
-            });
-            if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
-            }
-            if (notePathInput) notePathInput.value = '';
-            if (noteContentEl) noteContentEl.value = '';
-            notifyToast('success', `Deleted '${relPath}' from '${currentVaultId}'.`);
-            await reloadModalAll(currentVaultId);
-            setModalStatus(`Deleted '${relPath}'.`);
-        } catch (err) {
-            setModalStatus(`Delete failed: ${err.message}`);
-            notifyToast('error', `Delete failed: ${err.message}`);
+    guardCancelBtn?.addEventListener('click', () => {
+        closeConfirmBar({ restoreFocus: true });
+    });
+
+    guardDiscardBtn?.addEventListener('click', async () => {
+        const action = pendingConfirmAction;
+        baselinePath = String(notePathInput?.value ?? '');
+        baselineContent = String(noteContentEl?.value ?? '');
+        syncDirtyBadge();
+        closeConfirmBar();
+        if (typeof action?.onProceed === 'function') {
+            await action.onProceed();
         }
     });
+
+    guardSaveBtn?.addEventListener('click', async () => {
+        const action = pendingConfirmAction;
+        closeConfirmBar();
+        const saved = await saveActiveModalNote();
+        if (!saved) return;
+        if (typeof action?.onProceed === 'function') {
+            await action.onProceed();
+        }
+    });
+
+    const modalImportHooks = {
+        get vaultId() {
+            return currentVaultId && currentVaultId !== 'none'
+                ? currentVaultId
+                : getTargetWriteVaultId();
+        },
+        setStatus: (msg, state) => setModalStatus(msg, state),
+        onSuccess: async () => {
+            await reloadModalAll(modalImportHooks.vaultId);
+        },
+    };
+
+    modalImportMdInput?.addEventListener('change', async (ev) => {
+        setModalBusy(true);
+        try {
+            await importMarkdownFiles(ev.target.files, {
+                vaultId: modalImportHooks.vaultId,
+                setStatus: modalImportHooks.setStatus,
+                onSuccess: modalImportHooks.onSuccess,
+            });
+        } catch (err) {
+            console.error('[RavenVault] Modal import failed:', err);
+            setModalStatus(`Import failed: ${err.message}`, 'error');
+            notifyToast('error', `Import failed: ${err.message}`);
+        } finally {
+            ev.target.value = '';
+            setModalBusy(false);
+        }
+    });
+
+    modalImportFolderInput?.addEventListener('change', async (ev) => {
+        setModalBusy(true);
+        try {
+            await importObsidianFolderFiles(ev.target.files, {
+                vaultId: modalImportHooks.vaultId,
+                setStatus: modalImportHooks.setStatus,
+                onSuccess: modalImportHooks.onSuccess,
+            });
+        } catch (err) {
+            console.error('[RavenVault] Modal folder import failed:', err);
+            setModalStatus(`Folder import failed: ${err.message}`, 'error');
+            notifyToast('error', `Folder import failed: ${err.message}`);
+        } finally {
+            ev.target.value = '';
+            setModalBusy(false);
+        }
+    });
+
+    modalImportLorebookInput?.addEventListener('change', async (ev) => {
+        setModalBusy(true);
+        try {
+            await importLorebookFiles(ev.target.files, {
+                vaultId: modalImportHooks.vaultId,
+                setStatus: modalImportHooks.setStatus,
+                onSuccess: modalImportHooks.onSuccess,
+            });
+        } catch (err) {
+            console.error('[RavenVault] Modal lorebook import failed:', err);
+            setModalStatus(`Lorebook import failed: ${err.message}`, 'error');
+            notifyToast('error', `Lorebook import failed: ${err.message}`);
+        } finally {
+            ev.target.value = '';
+            setModalBusy(false);
+        }
+    });
+
+    modalImportActiveWiBtn?.addEventListener('click', async () => {
+        setModalBusy(true);
+        try {
+            await importActiveBoundWorldInfo({
+                vaultId: modalImportHooks.vaultId,
+                setStatus: modalImportHooks.setStatus,
+                onSuccess: modalImportHooks.onSuccess,
+            });
+        } catch (err) {
+            console.error('[RavenVault] Modal bound WI import failed:', err);
+            setModalStatus(`Bound WI import failed: ${err.message}`, 'error');
+            notifyToast('error', `Bound WI import failed: ${err.message}`);
+        } finally {
+            setModalBusy(false);
+        }
+    });
+
+    modalCompileDocInput?.addEventListener('change', async (ev) => {
+        setModalBusy(true);
+        try {
+            await compileDocumentFiles(ev.target.files, {
+                vaultId: modalImportHooks.vaultId,
+                setStatus: modalImportHooks.setStatus,
+                onSuccess: modalImportHooks.onSuccess,
+            });
+        } catch (err) {
+            console.error('[RavenVault] Modal compile failed:', err);
+            setModalStatus(`Compile failed: ${err.message}`, 'error');
+            notifyToast('error', `Compile failed: ${err.message}`);
+        } finally {
+            ev.target.value = '';
+            setModalBusy(false);
+        }
+    });
+
+    syncDirtyBadge();
+    syncModalActionStates();
+    refreshModalContextBanner(context);
 
     const popupOptions = {
         wide: true,
@@ -999,14 +2413,42 @@ async function openVaultManagerModal() {
         onOpen: () => {
             void reloadModalAll(currentVaultId);
         },
+        onClosing: (popupArg) => {
+            if (popupArg) {
+                activePopup = popupArg;
+            }
+            if (bypassClosingGuard || !isEditorDirty()) {
+                return true;
+            }
+            openUnsavedGuard({
+                closeMode: true,
+                returnFocusTo: noteContentEl,
+                onProceed: async () => {
+                    bypassClosingGuard = true;
+                    try {
+                        await activePopup?.completeCancelled?.();
+                    } finally {
+                        bypassClosingGuard = false;
+                    }
+                },
+            });
+            return false;
+        },
+        onClose: () => {
+            activeModalRefreshBanner = null;
+        },
     };
 
     const textType = context?.POPUP_TYPE?.TEXT ?? 1;
-    if (typeof context?.Popup === 'function') {
-        const popup = new context.Popup(modalEl, textType, '', popupOptions);
-        await popup.show();
-    } else {
-        await context.callGenericPopup(modalEl, textType, '', popupOptions);
+    try {
+        if (typeof context?.Popup === 'function') {
+            activePopup = new context.Popup(modalEl, textType, '', popupOptions);
+            await activePopup.show();
+        } else {
+            await context.callGenericPopup(modalEl, textType, '', popupOptions);
+        }
+    } finally {
+        activeModalRefreshBanner = null;
     }
 }
 
@@ -1039,7 +2481,16 @@ function syncMasterEnabledUi(enabled = Boolean(getSettings().enabled)) {
 
     const wandBadge = document.getElementById('st_vault_rag_wand_badge');
     if (wandBadge) {
+        if (!serverPluginAvailable) {
+            wandBadge.textContent = 'SETUP';
+            wandBadge.classList?.toggle?.('is-enabled', false);
+            wandBadge.classList?.toggle?.('is-setup', true);
+            wandBadge.setAttribute?.('aria-pressed', 'false');
+            wandBadge.title = 'Server Plugin setup needed (click for quick walkthrough)';
+            return;
+        }
         wandBadge.textContent = isEnabled ? 'ON' : 'OFF';
+        wandBadge.classList?.toggle?.('is-setup', false);
         wandBadge.classList?.toggle?.('is-enabled', isEnabled);
         wandBadge.setAttribute?.('aria-pressed', isEnabled ? 'true' : 'false');
         wandBadge.title = isEnabled
@@ -1094,6 +2545,8 @@ function mountWandMenuButton() {
     wandBtn.id = 'st_vault_rag_wand_button';
     wandBtn.className = 'list-group-item flex-container flexGap5 alignItemsCenter';
     wandBtn.title = 'Open RavenVault Manager (Obsidian Wiki-RAG)';
+    wandBtn.setAttribute?.('role', 'button');
+    wandBtn.setAttribute?.('tabindex', '0');
 
     const iconEl = document.createElement('div');
     iconEl.className = 'fa-fw fa-solid fa-feather-pointed extensionsMenuExtensionButton';
@@ -1107,9 +2560,13 @@ function mountWandMenuButton() {
     badgeBtn.type = 'button';
     badgeBtn.className = 'st-vault-rag-wand-badge';
     badgeBtn.setAttribute?.('aria-label', 'Toggle RavenVault');
-    badgeBtn.addEventListener?.('click', (ev) => {
+    badgeBtn.addEventListener?.('click', async (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        if (!serverPluginAvailable) {
+            await openVaultManagerModal();
+            return;
+        }
         setMasterEnabled(!getSettings().enabled, { toast: true });
     });
 
@@ -1118,6 +2575,13 @@ function mountWandMenuButton() {
     wandBtn.appendChild(badgeBtn);
     wandBtn.addEventListener?.('click', async () => {
         await openVaultManagerModal();
+    });
+    wandBtn.addEventListener?.('keydown', async (ev) => {
+        if (ev.target === badgeBtn || badgeBtn?.contains?.(ev.target)) return;
+        if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            await openVaultManagerModal();
+        }
     });
     container.appendChild(wandBtn);
 
@@ -1168,6 +2632,7 @@ export async function init() {
             settings.globalVaultId = val;
             settings.vaultId = val;
             saveSettingsDebounced();
+            refreshTargetIndicators(getContext());
         });
 
         $('#st_vault_rag_scope_vault_id').on('change', function () {
@@ -1191,6 +2656,7 @@ export async function init() {
                 }
                 saveSettingsDebounced();
             }
+            refreshTargetIndicators(context);
         });
 
         $('#st_vault_rag_chat_vault_id').on('change', async function () {
@@ -1246,9 +2712,7 @@ export async function init() {
         $('#st_vault_rag_test_embedder_btn').on('click', async () => {
             const statusEl = document.getElementById('st_vault_rag_status_line');
             const payload = getEmbedderPayload(getSettings());
-            if (statusEl) {
-                statusEl.textContent = `Testing embedder (${payload.embedderMode})...`;
-            }
+            setStatusElementState(statusEl, `Testing embedder (${payload.embedderMode})...`, 'neutral');
             try {
                 const resp = await fetch(`${PLUGIN_BASE}/embedder/test`, {
                     method: 'POST',
@@ -1268,15 +2732,11 @@ export async function init() {
                 }
                 const dimsLabel = data.dimensions ? `${data.dimensions}d` : '0d (lexical)';
                 const okMsg = `Embedder OK: ${data.embedderId} (${dimsLabel})`;
-                if (statusEl) {
-                    statusEl.textContent = okMsg;
-                }
+                setStatusElementState(statusEl, okMsg, 'success');
                 notifyToast('success', okMsg);
             } catch (err) {
                 const failMsg = `Embedder test failed: ${err.message}`;
-                if (statusEl) {
-                    statusEl.textContent = failMsg;
-                }
+                setStatusElementState(statusEl, failMsg, 'error');
                 notifyToast('error', failMsg);
             }
         });
@@ -1333,8 +2793,14 @@ export async function init() {
             saveSettingsDebounced();
         });
 
+        $('#st_vault_rag_compiler_api_url').val(settings.compilerApiUrl).on('input', function () {
+            const rawUrl = String($(this).val() ?? '').trim();
+            settings.compilerApiUrl = rawUrl || DEFAULT_SETTINGS.compilerApiUrl;
+            saveSettingsDebounced();
+        });
+
         $('#st_vault_rag_sync_btn').on('click', async () => {
-            const statusEl = $('#st_vault_rag_status_line');
+            const statusEl = document.getElementById('st_vault_rag_status_line');
             const targetVaultId = getTargetWriteVaultId();
             try {
                 const resp = await fetch(`${PLUGIN_BASE}/sync`, {
@@ -1344,128 +2810,43 @@ export async function init() {
                 });
                 if (!resp.ok) {
                     const errText = await resp.text().catch(() => '');
-                    throw new Error(`HTTP ${resp.status}${errText ? `: ${errText}` : ''}`);
+                    throw new Error(formatPluginHttpError(resp.status, errText, { endpoint: '/sync' }));
                 }
                 const data = await resp.json();
                 if (data.ok) {
-                    statusEl.text(
+                    setStatusElementState(
+                        statusEl,
                         `Synced '${targetVaultId}': ${data.sync.pageCount} pages, ${data.sync.sectionCount} sections, ${data.sync.linkCount} links (${data.sync.syncMs}ms)`,
+                        'success',
                     );
                     await refreshVaultDropdown();
                 } else {
-                    statusEl.text(`Sync failed: ${data.error || 'Unknown error'}`);
+                    setStatusElementState(statusEl, `Sync failed: ${data.error || 'Unknown error'}`, 'error');
                 }
             } catch (err) {
                 console.error('[RavenVault] Sync failed:', err);
-                statusEl.text(`Sync failed: ${err.message}`);
+                setStatusElementState(statusEl, `Sync failed: ${err.message}`, 'error');
             }
         });
 
         $('#st_vault_rag_import_md').on('change', async function (ev) {
-            const statusEl = $('#st_vault_rag_status_line');
-            const targetVaultId = getTargetWriteVaultId();
             try {
-                const files = Array.from(ev.target.files ?? []);
-                if (!files.length) return;
-                const notes = [];
-                for (const f of files) {
-                    const text = await f.text();
-                    const normalizedName = String(f.name || 'note.md').replace(/\.markdown$/i, '.md');
-                    const safeName = normalizedName.toLowerCase().endsWith('.md') ? normalizedName : `${normalizedName}.md`;
-                    notes.push({ relPath: `wiki/${safeName}`, content: text });
-                }
-                const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({ vaultId: targetVaultId, ...getEmbedderPayload(getSettings()), notes }),
-                });
-                if (!resp.ok) {
-                    const errText = await resp.text().catch(() => '');
-                    throw new Error(`HTTP ${resp.status}${errText ? `: ${errText}` : ''}`);
-                }
-                const data = await resp.json();
-                if (data.ok) {
-                    statusEl.text(`Imported ${notes.length} note(s) into '${targetVaultId}' (${data.sync.pageCount} total pages)`);
-                    await refreshVaultDropdown();
-                } else {
-                    statusEl.text(`Import failed: ${data.error || 'Unknown error'}`);
-                }
+                await importMarkdownFiles(ev.target.files);
             } catch (err) {
                 console.error('[RavenVault] Import failed:', err);
-                statusEl.text(`Import failed: ${err.message}`);
+                defaultDrawerSetStatus(`Import failed: ${err.message}`, 'error');
+                notifyToast('error', `Import failed: ${err.message}`);
             } finally {
                 ev.target.value = '';
             }
         });
 
         $('#st_vault_rag_import_folder').on('change', async function (ev) {
-            const statusEl = $('#st_vault_rag_status_line');
-            const targetVaultId = getTargetWriteVaultId();
             try {
-                const files = Array.from(ev.target.files ?? []);
-                if (!files.length) return;
-                const notes = [];
-                let skipped = 0;
-                for (const f of files) {
-                    const rawRel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
-                    const parts = rawRel.split('/').filter(Boolean);
-                    const innerParts = parts.length > 1 ? parts.slice(1) : parts;
-                    if (innerParts.length === 0 || innerParts.some(seg => seg === '.' || seg === '..' || seg.startsWith('.'))) {
-                        skipped += 1;
-                        continue;
-                    }
-                    const joined = innerParts.join('/');
-                    const lower = joined.toLowerCase();
-                    if (!lower.endsWith('.md') && !lower.endsWith('.markdown')) {
-                        skipped += 1;
-                        continue;
-                    }
-                    const relPath = joined.replace(/\.markdown$/i, '.md');
-                    const content = await f.text();
-                    notes.push({ relPath, content });
-                }
-                if (notes.length === 0) {
-                    const msg = `No valid .md/.markdown files found in folder (skipped ${skipped}).`;
-                    statusEl.text(msg);
-                    notifyToast('warning', msg);
-                    return;
-                }
-                const BATCH_SIZE = 40;
-                const totalBatches = Math.ceil(notes.length / BATCH_SIZE);
-                let lastSync = null;
-                notifyToast('info', `Uploading ${notes.length} note(s) to '${targetVaultId}'...`);
-                for (let i = 0; i < notes.length; i += BATCH_SIZE) {
-                    const batch = notes.slice(i, i + BATCH_SIZE);
-                    const isFinal = i + BATCH_SIZE >= notes.length;
-                    const batchNum = Math.floor(i / BATCH_SIZE) + 1;
-                    statusEl.text(`Uploading folder batch ${batchNum}/${totalBatches} (${batch.length} notes)...`);
-                    const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
-                        method: 'POST',
-                        headers: getRequestHeaders(),
-                        body: JSON.stringify({
-                            vaultId: targetVaultId,
-                            ...getEmbedderPayload(getSettings()),
-                            notes: batch,
-                            sync: isFinal,
-                        }),
-                    });
-                    if (!resp.ok) {
-                        const errText = await resp.text().catch(() => '');
-                        throw new Error(`HTTP ${resp.status}${errText ? `: ${errText}` : ''}`);
-                    }
-                    const data = await resp.json();
-                    if (!data.ok) {
-                        throw new Error(data.error || 'Folder upload failed');
-                    }
-                    lastSync = data.sync;
-                }
-                const msg = `Imported ${notes.length} folder note(s) into '${targetVaultId}' (${lastSync?.pageCount ?? notes.length} total pages, ${skipped} skipped).`;
-                statusEl.text(msg);
-                notifyToast('success', msg);
-                await refreshVaultDropdown();
+                await importObsidianFolderFiles(ev.target.files);
             } catch (err) {
                 console.error('[RavenVault] Folder import failed:', err);
-                statusEl.text(`Folder import failed: ${err.message}`);
+                defaultDrawerSetStatus(`Folder import failed: ${err.message}`, 'error');
                 notifyToast('error', `Folder import failed: ${err.message}`);
             } finally {
                 ev.target.value = '';
@@ -1473,17 +2854,11 @@ export async function init() {
         });
 
         $('#st_vault_rag_import_lorebook').on('change', async function (ev) {
-            const statusEl = $('#st_vault_rag_status_line');
             try {
-                const file = ev.target.files?.[0];
-                if (!file) return;
-                const rawJson = await file.text();
-                const parsed = JSON.parse(rawJson);
-                const sourceName = String(file.name || 'lorebook').replace(/\.json$/i, '') || 'lorebook';
-                await importLorebookPayload({ lorebook: parsed, sourceName, subDir: 'lorebook' });
+                await importLorebookFiles(ev.target.files);
             } catch (err) {
                 console.error('[RavenVault] Lorebook import failed:', err);
-                statusEl.text(`Lorebook import failed: ${err.message}`);
+                defaultDrawerSetStatus(`Lorebook import failed: ${err.message}`, 'error');
                 notifyToast('error', `Lorebook import failed: ${err.message}`);
             } finally {
                 ev.target.value = '';
@@ -1491,93 +2866,21 @@ export async function init() {
         });
 
         $('#st_vault_rag_import_active_wi').on('click', async () => {
-            const statusEl = $('#st_vault_rag_status_line');
             try {
-                const context = getContext();
-                const charObj = context?.characters?.[context?.characterId];
-                const worldName = String(charObj?.data?.extensions?.world ?? '').trim();
-                const charBook = charObj?.data?.character_book ?? charObj?.character_book ?? null;
-
-                let lorebookPayload = null;
-                let sourceName = '';
-
-                if (worldName) {
-                    const wiResp = await fetch('/api/worldinfo/get', {
-                        method: 'POST',
-                        headers: getRequestHeaders(),
-                        body: JSON.stringify({ name: worldName }),
-                    });
-                    if (wiResp.ok) {
-                        const wiData = await wiResp.json();
-                        if (wiData && typeof wiData === 'object' && wiData.entries !== undefined) {
-                            lorebookPayload = wiData;
-                            sourceName = worldName;
-                        }
-                    } else if (!charBook) {
-                        const errText = await wiResp.text().catch(() => '');
-                        throw new Error(`World Info fetch HTTP ${wiResp.status}${errText ? `: ${errText}` : ''}`);
-                    }
-                }
-
-                if (!lorebookPayload && charBook) {
-                    lorebookPayload = charBook;
-                    sourceName = String(charBook.name || charObj?.name || 'character-book');
-                }
-
-                if (!lorebookPayload) {
-                    const msg = 'No bound World Info or embedded character_book found on active character.';
-                    statusEl.text(msg);
-                    notifyToast('warning', msg);
-                    return;
-                }
-
-                await importLorebookPayload({ lorebook: lorebookPayload, sourceName, subDir: 'lorebook' });
+                await importActiveBoundWorldInfo();
             } catch (err) {
                 console.error('[RavenVault] Bound World Info import failed:', err);
-                statusEl.text(`Bound WI import failed: ${err.message}`);
+                defaultDrawerSetStatus(`Bound WI import failed: ${err.message}`, 'error');
                 notifyToast('error', `Bound WI import failed: ${err.message}`);
             }
         });
 
         $('#st_vault_rag_compile_doc').on('change', async function (ev) {
-            const statusEl = $('#st_vault_rag_status_line');
-            const targetVaultId = getTargetWriteVaultId();
             try {
-                const file = ev.target.files?.[0];
-                if (!file) return;
-                const compilingMsg = `Compiling '${file.name}' into Obsidian Wiki pages...`;
-                statusEl.text(compilingMsg);
-                notifyToast('info', compilingMsg);
-                const rawText = await getFileText(file);
-                const resp = await fetch(`${PLUGIN_BASE}/compile`, {
-                    method: 'POST',
-                    headers: getRequestHeaders(),
-                    body: JSON.stringify({
-                        vaultId: targetVaultId,
-                        ...getEmbedderPayload(getSettings()),
-                        sourceName: file.name,
-                        rawText,
-                        apiBaseUrl: settings.compilerApiUrl,
-                    }),
-                });
-                if (!resp.ok) {
-                    const errText = await resp.text().catch(() => '');
-                    throw new Error(`HTTP ${resp.status}${errText ? `: ${errText}` : ''}`);
-                }
-                const data = await resp.json();
-                if (data.ok) {
-                    const doneMsg = `Compiled ${data.compiled.entityCount} wiki pages into '${targetVaultId}' (${data.sync.sectionCount} sections)!`;
-                    statusEl.text(doneMsg);
-                    notifyToast('success', doneMsg);
-                    await refreshVaultDropdown();
-                } else {
-                    const errMsg = `Compile failed: ${data.error || 'Unknown error'}`;
-                    statusEl.text(errMsg);
-                    notifyToast('error', errMsg);
-                }
+                await compileDocumentFiles(ev.target.files);
             } catch (err) {
                 console.error('[RavenVault] Compile failed:', err);
-                statusEl.text(`Compile failed: ${err.message}`);
+                defaultDrawerSetStatus(`Compile failed: ${err.message}`, 'error');
                 notifyToast('error', `Compile failed: ${err.message}`);
             } finally {
                 ev.target.value = '';
@@ -1590,6 +2893,13 @@ export async function init() {
                 refreshScopeControls();
             });
         }
+
+        const walkthroughRoot = document.getElementById('st_vault_rag_setup_walkthrough');
+        bindWalkthroughCopyButtons(walkthroughRoot);
+
+        $('#st_vault_rag_recheck_btn').on('click', async () => {
+            await refreshVaultDropdown({ toastOnReconnect: true, toastOnStillMissing: true });
+        });
 
         await refreshVaultDropdown();
     } catch (err) {
@@ -1877,9 +3187,17 @@ function registerSlashCommands() {
                 if (statusEl && results.length > 0) {
                     if (results.length === 1 && results[0].sync) {
                         const s = results[0].sync;
-                        statusEl.textContent = `Synced '${results[0].vaultId}': ${s.pageCount} pages, ${s.sectionCount} sections, ${s.linkCount} links (${s.syncMs}ms)`;
+                        setStatusElementState(
+                            statusEl,
+                            `Synced '${results[0].vaultId}': ${s.pageCount} pages, ${s.sectionCount} sections, ${s.linkCount} links (${s.syncMs}ms)`,
+                            'success',
+                        );
                     } else {
-                        statusEl.textContent = `Synced ${results.length} vault(s): ${results.map(r => r.vaultId).join(', ')}`;
+                        setStatusElementState(
+                            statusEl,
+                            `Synced ${results.length} vault(s): ${results.map(r => r.vaultId).join(', ')}`,
+                            'success',
+                        );
                     }
                 }
 
@@ -1893,7 +3211,7 @@ function registerSlashCommands() {
             } catch (err) {
                 console.error('[RavenVault] /vault-sync error:', err);
                 if (statusEl) {
-                    statusEl.textContent = `Sync failed: ${err.message}`;
+                    setStatusElementState(statusEl, `Sync failed: ${err.message}`, 'error');
                 }
                 return JSON.stringify({
                     ok: false,
