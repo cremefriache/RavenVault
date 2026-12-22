@@ -1,0 +1,19 @@
+RavenVault Changelog
+====================
+
+v1.2.0
+------
+- Added 3-mode Embedding Provider selector in SillyTavern UI (`Local CPU ONNX`, `Lexical Only`, and `OpenAI-Compatible /v1/embeddings` resolved securely via SillyTavern `secrets.json`).
+- Added `POST /embedder/test`, SSRF & credential-redaction guards, and leak-free `openIndexes` eviction on provider switch.
+- Added full STscript / Slash Command parity: `/vault-search` (`/vault-query`), `/vault-sync` (`/vault-ingest`), `/vault-state`, `/vault-select`, and scoped `/vault-rag-prompt`.
+- Added dynamic extension folder detection (`resolveExtensionTemplateDir`) and SillyTavern `disable` + `clean` lifecycle hooks for single-URL installation from `https://github.com/cremefriache/RavenVault`.
+
+v1.1.0
+------
+- Added 3-Tier Auto-Scoped Vaults (`Global` + `Character / Group` + `Chat Override`) fused through unified cross-vault 4-signal RRF under one shared `<= 450`-token cap.
+- Added deterministic `<50ms` 1-Click SillyTavern Lorebook / World Info `.json` & bound `character_book` -> Obsidian Markdown converter with automatic sibling `[[wikilinks]]`.
+- Added 1-click nested Obsidian folder upload (`webkitdirectory`), built-in Vault & Note Manager modal, non-invasive `.meta.json` note toggles, YAML `rag: false` / `draft: true` support, and macro-safe prompt wrapper templates.
+
+v1.0.0
+------
+- Initial release of passive 4-Signal Obsidian Markdown Wiki-RAG (Gazetteer + `node:sqlite` FTS5 BM25 + isolated CPU ONNX `Xenova/all-mpnet-base-v2` + 1-Hop `[[wikilinks]]`), Turn-1 chitchat `0`-token gate, `visibility: secret` / `known_by` epistemic filtering, live `fs.watch` Obsidian save sync, and optional Doc-to-Wiki compiler.

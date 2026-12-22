@@ -1,0 +1,159 @@
+<div class="st-vault-rag-settings">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>RavenVault (v1.2)</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div class="flex-container flexFlowColumn gap5px">
+                <label class="checkbox_label" for="st_vault_rag_enabled">
+                    <input id="st_vault_rag_enabled" type="checkbox" />
+                    <span>Enable RavenVault (Passive Obsidian Wiki-RAG)</span>
+                </label>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_vault_id" class="flex1">Global Vault:</label>
+                    <select id="st_vault_rag_vault_id" class="text_pole flex2"></select>
+                    <div id="st_vault_rag_sync_btn" class="menu_button" title="Sync Active Target Vault">
+                        <i class="fa-solid fa-arrows-rotate"></i>
+                    </div>
+                    <div id="st_vault_rag_manage_btn" class="menu_button" title="Manage Vaults &amp; Notes">
+                        <i class="fa-solid fa-folder-tree"></i>
+                    </div>
+                </div>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label id="st_vault_rag_scope_label" for="st_vault_rag_scope_vault_id" class="flex1">Character Vault:</label>
+                    <select id="st_vault_rag_scope_vault_id" class="text_pole flex2"></select>
+                </div>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_chat_vault_id" class="flex1">Chat Override:</label>
+                    <select id="st_vault_rag_chat_vault_id" class="text_pole flex2"></select>
+                </div>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_mode" class="flex1">Epistemic Scope Mode:</label>
+                    <select id="st_vault_rag_mode" class="text_pole flex2">
+                        <option value="character">1-on-1 Character (Filter known_by)</option>
+                        <option value="world_narrator">World / Setting Narrator</option>
+                    </select>
+                </div>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_embedder_mode" class="flex1">Embedding Provider:</label>
+                    <select id="st_vault_rag_embedder_mode" class="text_pole flex2">
+                        <option value="transformers">Local CPU ONNX (Xenova/all-mpnet-base-v2)</option>
+                        <option value="lexical">Lexical Only (0-Model Instant FTS5 + Gazetteer)</option>
+                        <option value="openai">OpenAI-Compatible /v1/embeddings</option>
+                    </select>
+                </div>
+
+                <div id="st_vault_rag_openai_embedder_box" class="st-vault-rag-subpanel flex-container flexFlowColumn gap5px" hidden>
+                    <div class="flex-container alignItemsCenter gap5px">
+                        <label for="st_vault_rag_embedder_api_url" class="flex1">Endpoint URL:</label>
+                        <input id="st_vault_rag_embedder_api_url" type="text" class="text_pole flex2" placeholder="http://127.0.0.1:11434/v1" />
+                    </div>
+                    <div class="flex-container alignItemsCenter gap5px">
+                        <label for="st_vault_rag_embedder_model" class="flex1">Model ID:</label>
+                        <input id="st_vault_rag_embedder_model" type="text" class="text_pole flex2" placeholder="nomic-embed-text" />
+                    </div>
+                    <div class="flex-container alignItemsCenter gap5px">
+                        <label for="st_vault_rag_embedder_secret_key" class="flex1">ST Secret Key:</label>
+                        <select id="st_vault_rag_embedder_secret_key" class="text_pole flex2">
+                            <option value="">None (Local)</option>
+                            <option value="api_key_openai">OpenAI Key</option>
+                            <option value="api_key_openrouter">OpenRouter Key</option>
+                            <option value="api_key_custom">Custom Key</option>
+                        </select>
+                    </div>
+                    <div class="flex-container gap5px">
+                        <button id="st_vault_rag_test_embedder_btn" type="button" class="menu_button flex1 textAlignCenter">
+                            <i class="fa-solid fa-plug-circle-check"></i> Test Embedder
+                        </button>
+                    </div>
+                </div>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_budget" class="flex1">Max Token Budget:</label>
+                    <input id="st_vault_rag_budget" type="number" class="text_pole widthUnset flex1" min="80" max="2500" step="25" />
+                </div>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_query_msgs" class="flex1">Query Turn Window:</label>
+                    <input id="st_vault_rag_query_msgs" type="number" class="text_pole widthUnset flex1" min="1" max="10" step="1" />
+                </div>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_position" class="flex1">Injection Position:</label>
+                    <select id="st_vault_rag_position" class="text_pole flex2">
+                        <option value="1">In-Chat @ Depth (KV-Cache Safe)</option>
+                        <option value="2">Before Main Prompt</option>
+                        <option value="0">After Main Prompt</option>
+                    </select>
+                </div>
+
+                <small id="st_vault_rag_kv_warning" class="st-vault-rag-kv-warning" hidden>
+                    Heads up: placing dynamic lore Before/After Main Prompt shifts the prefix and invalidates prompt KV-caching across turns.
+                </small>
+
+                <div class="flex-container alignItemsCenter gap5px">
+                    <label for="st_vault_rag_depth" class="flex1">In-Chat Depth &amp; Role:</label>
+                    <input id="st_vault_rag_depth" type="number" class="text_pole widthUnset flex1" min="0" max="20" step="1" />
+                    <select id="st_vault_rag_role" class="text_pole flex1">
+                        <option value="1">User (Gemma/Qwen Safe)</option>
+                        <option value="0">System</option>
+                    </select>
+                </div>
+
+                <label class="checkbox_label" for="st_vault_rag_expand_hops">
+                    <input id="st_vault_rag_expand_hops" type="checkbox" />
+                    <span>1-Hop [[wikilink]] Connected Entity Expansion</span>
+                </label>
+
+                <label class="checkbox_label" for="st_vault_rag_scan_wi">
+                    <input id="st_vault_rag_scan_wi" type="checkbox" />
+                    <span>Scan retrieved lore for World Info triggers</span>
+                </label>
+
+                <div class="flex-container flexFlowColumn gap5px">
+                    <label for="st_vault_rag_template">Prompt Wrapper Template (<code>{{text}}</code>):</label>
+                    <textarea id="st_vault_rag_template" class="text_pole st-vault-rag-template" rows="2" placeholder="{{text}}"></textarea>
+                </div>
+
+                <div class="flex-container gap5px">
+                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_import_md">
+                        <i class="fa-solid fa-file-import"></i> Import .md Notes
+                    </label>
+                    <input id="st_vault_rag_import_md" type="file" accept=".md,.markdown" multiple hidden />
+
+                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_import_folder">
+                        <i class="fa-solid fa-folder-open"></i> Import Obsidian Folder
+                    </label>
+                    <input id="st_vault_rag_import_folder" type="file" webkitdirectory directory multiple hidden />
+                </div>
+
+                <div class="flex-container gap5px">
+                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_import_lorebook">
+                        <i class="fa-solid fa-book"></i> Import Lorebook .json
+                    </label>
+                    <input id="st_vault_rag_import_lorebook" type="file" accept=".json" hidden />
+
+                    <div id="st_vault_rag_import_active_wi" class="menu_button flex1 textAlignCenter" title="Import Active Character's Bound World Info or Character Book">
+                        <i class="fa-solid fa-book-atlas"></i> Import Bound WI
+                    </div>
+                </div>
+
+                <div class="flex-container gap5px">
+                    <label class="menu_button flex1 textAlignCenter" for="st_vault_rag_compile_doc">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Compile Doc to Wiki
+                    </label>
+                    <input id="st_vault_rag_compile_doc" type="file" accept=".txt,.md,.pdf,.docx,.epub" hidden />
+                </div>
+
+                <small id="st_vault_rag_status_line" class="st-vault-rag-status">Vault status: checking...</small>
+                <textarea id="st_vault_rag_last_preview" class="text_pole st-vault-rag-preview" rows="4" readonly placeholder="Last retrieved lore preview will appear here..."></textarea>
+            </div>
+        </div>
+    </div>
+</div>
