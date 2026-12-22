@@ -74,7 +74,7 @@ Verified head-to-head inside isolated **SillyTavern `1.20.1`** + **`Goetia-26B-A
   - **Import Obsidian Folder (`webkitdirectory`):** Uploads full nested vaults preserving `characters/`, `locations/`, `factions/`, and `items/` subfolders.
   - **Optional One-Time Doc-to-Wiki Compiler:** Point at a local OpenAI-compatible LLM (e.g. KoboldCpp `127.0.0.1:5011/v1`) once to compile messy `.txt` / `.pdf` / `.docx` setting dumps into structured wiki pages.
 - **🤫 Static Character Theory-of-Mind (`visibility: secret` + `known_by`):** Hide spoiler or conspiracy pages from characters who shouldn't know them in 1-on-1 roleplay—filtered in SQL *before* ranking or 1-hop `[[wikilink]]` backlink expansion.
-- **🔄 Live `Ctrl+S` Obsidian Save Sync + Built-In Vault Manager Modal:** Edit notes in Obsidian while SillyTavern is running and changed sections hot-reindex in `<350ms`, or browse, edit, create, and toggle notes directly inside SillyTavern's **Manage Vaults & Notes** modal.
+- **🔄 Live `Ctrl+S` Obsidian Save Sync + Magic Wand `Open RavenVault` Modal:** Edit notes in Obsidian while SillyTavern is running and changed sections hot-reindex in `<350ms`, or click **`🪄` → Open RavenVault** right from the chat bar (complete with a 1-click `ON`/`OFF` toggle pill) to browse, edit, create, and mute notes inline.
 - **🔌 3 Clean Embedding Modes:** Switch anytime between **Local CPU ONNX (`Xenova/all-mpnet-base-v2`, `0` VRAM)**, **Lexical Only (`0`-Model Instant FTS5 + Gazetteer + Wikilinks)**, and **OpenAI-Compatible `/v1/embeddings`** (Ollama, `llama.cpp`, `vLLM`, OpenAI, OpenRouter—resolved securely via SillyTavern's server-side `secrets.json`).
 
 ---
@@ -97,7 +97,7 @@ Verified head-to-head inside isolated **SillyTavern `1.20.1`** + **`Goetia-26B-A
    ```text
    https://github.com/cremefriache/RavenVault
    ```
-3. Restart SillyTavern, open **Extensions → RavenVault**, and check **Enable RavenVault**.
+3. Restart SillyTavern and click **`🪄` (Magic Wand) → Open RavenVault** (or open **Extensions → RavenVault**) to toggle RavenVault **`ON`** and manage your vaults.
 
 ### Option B — Manual Clone / Local Copy
 ```sh

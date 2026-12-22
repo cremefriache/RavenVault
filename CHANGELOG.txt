@@ -1,6 +1,10 @@
 RavenVault Changelog
 ====================
 
+v1.2.1
+------
+- Added 1-click **Open RavenVault** shortcut inside SillyTavern's chat-bar Magic Wand menu (`#extensionsMenu`, right alongside Vanilla's *Open Data Bank*) with a live `ON` / `OFF` quick-toggle pill and synced **Active** toggle inside the Vault & Note Manager popup.
+
 v1.2.0
 ------
 - Added 3-mode Embedding Provider selector in SillyTavern UI (`Local CPU ONNX`, `Lexical Only`, and `OpenAI-Compatible /v1/embeddings` resolved securely via SillyTavern `secrets.json`).

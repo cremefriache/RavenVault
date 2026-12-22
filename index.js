@@ -627,6 +627,10 @@ async function openVaultManagerModal() {
     modalEl.className = 'st-vault-rag-modal';
     modalEl.innerHTML = `
         <div class="st-vault-rag-modal-bar">
+            <label class="checkbox_label st-vault-rag-modal-enable" for="st_vault_rag_modal_enabled" title="Enable or disable passive RavenVault retrieval">
+                <input id="st_vault_rag_modal_enabled" type="checkbox" />
+                <span>Active</span>
+            </label>
             <label for="st_vault_rag_modal_vault">Vault:</label>
             <select id="st_vault_rag_modal_vault" class="text_pole flex1"></select>
             <input id="st_vault_rag_modal_create_name" type="text" class="text_pole flex1" placeholder="new-vault-id" />
@@ -651,6 +655,7 @@ async function openVaultManagerModal() {
         </div>
     `;
 
+    const modalEnabledCheckbox = modalEl.querySelector('#st_vault_rag_modal_enabled');
     const vaultSelect = modalEl.querySelector('#st_vault_rag_modal_vault');
     const createNameInput = modalEl.querySelector('#st_vault_rag_modal_create_name');
     const createBtn = modalEl.querySelector('#st_vault_rag_modal_create_btn');
@@ -666,6 +671,14 @@ async function openVaultManagerModal() {
 
     let currentVaultId = getTargetWriteVaultId(context);
     let currentNotes = [];
+
+    if (modalEnabledCheckbox) {
+        modalEnabledCheckbox.checked = Boolean(settings.enabled);
+        modalEnabledCheckbox.addEventListener('change', () => {
+            const next = setMasterEnabled(Boolean(modalEnabledCheckbox.checked));
+            setModalStatus(`RavenVault retrieval ${next ? 'enabled' : 'disabled'}.`);
+        });
+    }
 
     function setModalStatus(msg) {
         if (modalStatusEl) modalStatusEl.textContent = msg;
@@ -1010,13 +1023,122 @@ export function resolveExtensionTemplateDir(metaUrl = import.meta.url) {
     return 'third-party/st-vault-rag';
 }
 
+function syncMasterEnabledUi(enabled = Boolean(getSettings().enabled)) {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const isEnabled = Boolean(enabled);
+
+    const drawerCheckbox = document.getElementById('st_vault_rag_enabled');
+    if (drawerCheckbox) {
+        drawerCheckbox.checked = isEnabled;
+    }
+
+    const modalCheckbox = document.getElementById('st_vault_rag_modal_enabled');
+    if (modalCheckbox) {
+        modalCheckbox.checked = isEnabled;
+    }
+
+    const wandBadge = document.getElementById('st_vault_rag_wand_badge');
+    if (wandBadge) {
+        wandBadge.textContent = isEnabled ? 'ON' : 'OFF';
+        wandBadge.classList?.toggle?.('is-enabled', isEnabled);
+        wandBadge.setAttribute?.('aria-pressed', isEnabled ? 'true' : 'false');
+        wandBadge.title = isEnabled
+            ? 'RavenVault is ON (click to disable)'
+            : 'RavenVault is OFF (click to enable)';
+    }
+}
+
+function setMasterEnabled(nextEnabled, { toast = false } = {}) {
+    const settings = getSettings();
+    const normalized = Boolean(nextEnabled);
+    settings.enabled = normalized;
+    if (!normalized) {
+        clearPromptAndUi({ clearUi: false });
+    }
+    syncMasterEnabledUi(normalized);
+    saveSettingsDebounced();
+    if (toast) {
+        notifyToast('info', normalized ? 'RavenVault enabled.' : 'RavenVault disabled.');
+    }
+    return normalized;
+}
+
+function unmountWandMenuButton() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const existing = document.getElementById('st_vault_rag_wand_container');
+    if (typeof existing?.remove === 'function') {
+        existing.remove();
+    }
+}
+
+function mountWandMenuButton() {
+    if (
+        typeof document === 'undefined'
+        || typeof document.getElementById !== 'function'
+        || typeof document.createElement !== 'function'
+    ) {
+        return;
+    }
+    unmountWandMenuButton();
+
+    const dataBankContainer = document.getElementById('data_bank_wand_container');
+    const extensionsMenu = document.getElementById('extensionsMenu');
+    if (!dataBankContainer && !extensionsMenu) return;
+
+    const container = document.createElement('div');
+    if (typeof container?.appendChild !== 'function') return;
+    container.id = 'st_vault_rag_wand_container';
+    container.className = 'extension_container';
+
+    const wandBtn = document.createElement('div');
+    wandBtn.id = 'st_vault_rag_wand_button';
+    wandBtn.className = 'list-group-item flex-container flexGap5 alignItemsCenter';
+    wandBtn.title = 'Open RavenVault Manager (Obsidian Wiki-RAG)';
+
+    const iconEl = document.createElement('div');
+    iconEl.className = 'fa-fw fa-solid fa-feather-pointed extensionsMenuExtensionButton';
+
+    const labelEl = document.createElement('span');
+    labelEl.className = 'st-vault-rag-wand-label';
+    labelEl.textContent = 'Open RavenVault';
+
+    const badgeBtn = document.createElement('button');
+    badgeBtn.id = 'st_vault_rag_wand_badge';
+    badgeBtn.type = 'button';
+    badgeBtn.className = 'st-vault-rag-wand-badge';
+    badgeBtn.setAttribute?.('aria-label', 'Toggle RavenVault');
+    badgeBtn.addEventListener?.('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setMasterEnabled(!getSettings().enabled, { toast: true });
+    });
+
+    wandBtn.appendChild(iconEl);
+    wandBtn.appendChild(labelEl);
+    wandBtn.appendChild(badgeBtn);
+    wandBtn.addEventListener?.('click', async () => {
+        await openVaultManagerModal();
+    });
+    container.appendChild(wandBtn);
+
+    if (typeof dataBankContainer?.insertAdjacentElement === 'function') {
+        dataBankContainer.insertAdjacentElement('afterend', container);
+    } else if (typeof extensionsMenu?.appendChild === 'function') {
+        extensionsMenu.appendChild(container);
+    }
+
+    syncMasterEnabledUi(getSettings().enabled);
+}
+
 export async function onDisable() {
     clearPromptAndUi({ clearUi: false });
+    unmountWandMenuButton();
 }
 
 export async function onClean() {
     clearPromptAndUi({ clearUi: true });
     delete extension_settings[EXTENSION_NAME];
+    syncMasterEnabledUi(false);
     const context = getContext();
     if (context?.chatMetadata && 'st_vault_rag_vault' in context.chatMetadata) {
         delete context.chatMetadata.st_vault_rag_vault;
@@ -1035,13 +1157,10 @@ export async function init() {
     try {
         const html = await renderExtensionTemplateAsync(resolveExtensionTemplateDir(), 'settings');
         $('#extensions_settings2').append(html);
+        mountWandMenuButton();
 
         $('#st_vault_rag_enabled').prop('checked', Boolean(settings.enabled)).on('input', function () {
-            settings.enabled = Boolean($(this).prop('checked'));
-            if (!settings.enabled) {
-                clearPromptAndUi({ clearUi: false });
-            }
-            saveSettingsDebounced();
+            setMasterEnabled(Boolean($(this).prop('checked')));
         });
 
         $('#st_vault_rag_vault_id').on('change', function () {
@@ -1824,15 +1943,7 @@ function registerSlashCommands() {
                 return settings.enabled ? 'true' : 'false';
             }
 
-            settings.enabled = nextEnabled;
-            const enabledEl = document.getElementById('st_vault_rag_enabled');
-            if (enabledEl) {
-                enabledEl.checked = nextEnabled;
-            }
-            if (!nextEnabled) {
-                clearPromptAndUi({ clearUi: false });
-            }
-            saveSettingsDebounced();
+            setMasterEnabled(nextEnabled);
             return nextEnabled ? 'true' : 'false';
         },
     }));
