@@ -1278,7 +1278,8 @@
 @container (max-width: 420px) {
     .st-vault-rag-drawer-body .menu_button,
     .st-vault-rag-modal .menu_button,
-    .st-vault-rag-setup-modal .menu_button {
+    .st-vault-rag-setup-modal .menu_button,
+    .st-vault-rag-modal-compiler-row label {
         white-space: normal;
     }
 

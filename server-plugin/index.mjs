@@ -25,9 +25,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
     buildCompiledVaultFiles,
+    buildMergedNoteFile,
     compileDocumentToVault,
+    mergeVaultNotesToTarget,
+    normalizeCompilerSubDir,
     planWikiCompilation,
     prepareDocumentChunks,
+    prepareNoteMerge,
     readExistingVaultWikiContext,
 } from '../core/doc-compiler.mjs';
 import { createVaultEmbedder, DEFAULT_TRANSFORMERS_MODEL } from '../core/embedder.mjs';
@@ -1152,6 +1156,39 @@ async function preflightExistingVaultPaths(req, rawVaultId = 'default', external
     return resolveVaultPaths(req, vaultId, '');
 }
 
+function sha256Utf8(text) {
+    return createHash('sha256').update(String(text ?? ''), 'utf8').digest('hex');
+}
+
+async function assertDistinctSizedMergeTargets(sourceValidated, targetValidated) {
+    if (
+        sourceValidated.cleanRel.normalize('NFC') === targetValidated.cleanRel.normalize('NFC')
+        || sourceValidated.targetAbs === targetValidated.targetAbs
+    ) {
+        const selfErr = new Error('Cannot merge a note into itself.');
+        selfErr.statusCode = 400;
+        throw selfErr;
+    }
+    const [sourceStat, targetStat] = await Promise.all([
+        lstat(sourceValidated.targetAbs),
+        lstat(targetValidated.targetAbs),
+    ]);
+    if (
+        sourceStat.ino !== 0
+        && sourceStat.dev === targetStat.dev
+        && sourceStat.ino === targetStat.ino
+    ) {
+        const sameInodeErr = new Error('Cannot merge a note into itself.');
+        sameInodeErr.statusCode = 400;
+        throw sameInodeErr;
+    }
+    if (sourceStat.size > 2_000_000 || targetStat.size > 2_000_000) {
+        const sizeErr = new Error('Note exceeds maximum allowed merge file size (2000000 bytes).');
+        sizeErr.statusCode = 413;
+        throw sizeErr;
+    }
+}
+
 function sanitizeCompilerUpstreamError(rawErr, rawApiKey = '') {
     let message = rawErr instanceof Error ? rawErr.message : String(rawErr ?? '');
     const key = typeof rawApiKey === 'string' ? rawApiKey : '';
@@ -2165,18 +2202,27 @@ export async function init(router) {
                     const excludeRelPaths = typeof req.body?.excludeRelPath === 'string' && req.body.excludeRelPath.trim()
                         ? [req.body.excludeRelPath.trim()]
                         : [];
-                    const compiled = await compileDocumentToVault({
-                        rawText,
-                        sourceName: String(req.body?.sourceName || 'uploaded-document'),
-                        vaultDir: resolved.vaultDir,
-                        subDir: req.body?.subDir,
-                        apiBaseUrl: validatedApiBaseUrl,
-                        apiKey: String(req.body?.apiKey || 'not-needed'),
-                        model: String(req.body?.model || ''),
-                        maxEntities,
-                        excludeRelPaths,
-                        disabledRelPaths: meta.disabledRelPaths,
-                    });
+                    const rawApiKey = String(req.body?.apiKey || 'not-needed');
+                    let compiled;
+                    try {
+                        compiled = await compileDocumentToVault({
+                            rawText,
+                            sourceName: String(req.body?.sourceName || 'uploaded-document'),
+                            vaultDir: resolved.vaultDir,
+                            subDir: req.body?.subDir,
+                            apiBaseUrl: validatedApiBaseUrl,
+                            apiKey: rawApiKey,
+                            model: String(req.body?.model || ''),
+                            maxEntities,
+                            excludeRelPaths,
+                            disabledRelPaths: meta.disabledRelPaths,
+                        });
+                    } catch (compErr) {
+                        if (compErr?.statusCode === 502) {
+                            throw sanitizeCompilerUpstreamError(compErr, rawApiKey);
+                        }
+                        throw compErr;
+                    }
                     const syncResult = await idx.syncVault();
                     return { ok: true, vaultId: resolved.vaultId, compiled, sync: syncResult };
                 },
@@ -2396,6 +2442,329 @@ export async function init(router) {
                             indexRelPath: built.indexFile.relPath,
                             files: built.pageFiles.map(f => f.meta),
                         },
+                        sync: syncResult,
+                    };
+                },
+            );
+            return res.json(payload);
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/compiler/merge/prepare', async (req, res) => {
+        try {
+            const resolved = await preflightExistingVaultPaths(req, req.body?.vaultId, req.body?.externalPath);
+            if (!resolved) {
+                return res.status(404).json({ ok: false, error: 'Vault not found.' });
+            }
+
+            const sourceValidated = await validateNotePath(
+                resolved.vaultDir,
+                req.body?.sourceRelPath,
+                { mustExist: true },
+            );
+            const targetValidated = await validateNotePath(
+                resolved.vaultDir,
+                req.body?.targetRelPath,
+                { mustExist: true },
+            );
+            await assertDistinctSizedMergeTargets(sourceValidated, targetValidated);
+            const { cleanRel: cleanSource, targetAbs: sourceAbs } = sourceValidated;
+            const { cleanRel: cleanTarget, targetAbs: targetAbs } = targetValidated;
+
+            const metaPath = await getVaultMetaPath(req, resolved.vaultId);
+            const meta = await readVaultMeta(metaPath);
+            const [sourceContent, targetContent, existingPages] = await Promise.all([
+                readFile(sourceAbs, 'utf8'),
+                readFile(targetAbs, 'utf8'),
+                readExistingVaultWikiContext(resolved.vaultDir, {
+                    excludeRelPaths: [cleanSource, cleanTarget],
+                    disabledRelPaths: meta.disabledRelPaths,
+                }),
+            ]);
+
+            const prepared = prepareNoteMerge({
+                sourceRelPath: cleanSource,
+                sourceContent,
+                targetRelPath: cleanTarget,
+                targetContent,
+                existingPages,
+            });
+
+            return res.json({
+                ok: true,
+                vaultId: resolved.vaultId,
+                sourceRelPath: prepared.sourceRelPath,
+                targetRelPath: prepared.targetRelPath,
+                sourceSha256: sha256Utf8(sourceContent),
+                targetSha256: sha256Utf8(targetContent),
+                sourceTitle: prepared.sourceTitle,
+                targetTitle: prepared.targetTitle,
+                systemPrompt: prepared.systemPrompt,
+                userPrompt: prepared.userPrompt,
+            });
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/compiler/merge/finalize', async (req, res) => {
+        try {
+            const rawReply = req.body?.rawReply;
+            if (typeof rawReply !== 'string') {
+                return res.status(400).json({ ok: false, error: 'rawReply must be a string.' });
+            }
+            if (rawReply.length > 100_000) {
+                return res.status(413).json({ ok: false, error: 'rawReply exceeds maximum allowed length (100000 characters).' });
+            }
+
+            const preflighted = await preflightExistingVaultPaths(req, req.body?.vaultId, req.body?.externalPath);
+            if (!preflighted) {
+                return res.status(404).json({ ok: false, error: 'Vault not found.' });
+            }
+
+            const muteSource = req.body?.muteSource !== false;
+            const payload = await withVaultIndex(
+                req,
+                {
+                    vaultId: req.body?.vaultId,
+                    externalPath: req.body?.externalPath,
+                    ...extractEmbedderPayload(req.body),
+                },
+                async ({ idx, resolved }) => {
+                    const sourceValidated = await validateNotePath(
+                        resolved.vaultDir,
+                        req.body?.sourceRelPath,
+                        { mustExist: true },
+                    );
+                    const targetValidated = await validateNotePath(
+                        resolved.vaultDir,
+                        req.body?.targetRelPath,
+                        { mustExist: true },
+                    );
+                    await assertDistinctSizedMergeTargets(sourceValidated, targetValidated);
+                    const { cleanRel: cleanSource, targetAbs: sourceAbs } = sourceValidated;
+                    const { cleanRel: cleanTarget, targetAbs: targetAbs } = targetValidated;
+
+                    const metaPath = await getVaultMetaPath(req, resolved.vaultId);
+                    const meta = await readVaultMeta(metaPath);
+                    const [sourceContent, targetContent, existingPages] = await Promise.all([
+                        readFile(sourceAbs, 'utf8'),
+                        readFile(targetAbs, 'utf8'),
+                        readExistingVaultWikiContext(resolved.vaultDir, {
+                            excludeRelPaths: [cleanSource, cleanTarget],
+                            disabledRelPaths: meta.disabledRelPaths,
+                        }),
+                    ]);
+
+                    const expectedSourceSha = typeof req.body?.sourceSha256 === 'string' ? req.body.sourceSha256.trim() : '';
+                    const expectedTargetSha = typeof req.body?.targetSha256 === 'string' ? req.body.targetSha256.trim() : '';
+                    if (
+                        (expectedSourceSha && expectedSourceSha !== sha256Utf8(sourceContent))
+                        || (expectedTargetSha && expectedTargetSha !== sha256Utf8(targetContent))
+                    ) {
+                        const conflictErr = new Error('Source or target note changed on disk while AI merge was running. Reload and retry so concurrent edits are not lost.');
+                        conflictErr.statusCode = 409;
+                        throw conflictErr;
+                    }
+
+                    const prepared = prepareNoteMerge({
+                        sourceRelPath: cleanSource,
+                        sourceContent,
+                        targetRelPath: cleanTarget,
+                        targetContent,
+                        existingPages,
+                    });
+
+                    const candidateSubDirs = [];
+                    if (req.body?.subDir !== undefined && req.body?.subDir !== null && String(req.body.subDir).trim()) {
+                        candidateSubDirs.push(normalizeCompilerSubDir(req.body.subDir));
+                    } else {
+                        candidateSubDirs.push('wiki');
+                        if (cleanTarget.includes('/')) {
+                            const topDir = cleanTarget.split('/')[0];
+                            if (topDir && topDir !== 'wiki') {
+                                candidateSubDirs.push(normalizeCompilerSubDir(topDir));
+                            }
+                        }
+                    }
+
+                    let chosenIndexRel = '';
+                    let existingIndexTarget = null;
+                    for (const dirCandidate of candidateSubDirs) {
+                        const candidateIndexRel = path.posix.join(dirCandidate, 'index.md');
+                        try {
+                            existingIndexTarget = await validateNotePath(resolved.vaultDir, candidateIndexRel, { mustExist: true });
+                            chosenIndexRel = candidateIndexRel;
+                            break;
+                        } catch (err) {
+                            if (err?.statusCode !== 404) {
+                                throw err;
+                            }
+                            existingIndexTarget = null;
+                        }
+                    }
+
+                    const built = buildMergedNoteFile({
+                        prepared,
+                        rawReply,
+                        existingPages,
+                        indexRelPath: existingIndexTarget ? chosenIndexRel : '',
+                    });
+
+                    await atomicWriteMarkdown(targetAbs, built.targetFile.content);
+                    if (built.indexFile && existingIndexTarget) {
+                        await atomicWriteMarkdown(existingIndexTarget.targetAbs, built.indexFile.content);
+                    }
+
+                    const syncResult = await idx.syncVault();
+                    const preserveMutedTarget = req.body?.preserveMutedTarget === true;
+                    const metaResult = await withMetaLock(metaPath, async () => {
+                        const latestMeta = await readVaultMeta(metaPath);
+                        if (!muteSource) {
+                            const stats = computeVaultPinnedStats(idx, latestMeta);
+                            return { ...stats, disabledRelPaths: latestMeta.disabledRelPaths };
+                        }
+                        const disabledSet = new Set(latestMeta.disabledRelPaths);
+                        const pinnedSet = new Set(latestMeta.pinnedRelPaths);
+                        const unpinnedSet = new Set(latestMeta.unpinnedRelPaths);
+                        const sourceWasActive = !disabledSet.has(cleanSource);
+                        disabledSet.add(cleanSource);
+                        if (sourceWasActive && !preserveMutedTarget) {
+                            disabledSet.delete(cleanTarget);
+                        }
+                        pinnedSet.delete(cleanSource);
+                        const srcRow = idx.db.prepare('SELECT is_constant FROM pages WHERE rel_path = ?').get(cleanSource);
+                        if (Number(srcRow?.is_constant ?? 0) !== 0) {
+                            unpinnedSet.add(cleanSource);
+                        }
+                        const updatedMeta = await writeVaultMetaAtomic(metaPath, {
+                            disabledRelPaths: [...disabledSet],
+                            pinnedRelPaths: [...pinnedSet],
+                            unpinnedRelPaths: [...unpinnedSet],
+                        });
+                        const stats = computeVaultPinnedStats(idx, updatedMeta);
+                        return { ...stats, disabledRelPaths: updatedMeta.disabledRelPaths };
+                    });
+
+                    return {
+                        ok: true,
+                        vaultId: resolved.vaultId,
+                        sourceRelPath: cleanSource,
+                        targetRelPath: cleanTarget,
+                        sourceMuted: muteSource,
+                        indexRelPath: built.indexFile ? built.indexFile.relPath : null,
+                        merged: built.targetFile.meta,
+                        disabledRelPaths: metaResult.disabledRelPaths,
+                        pinnedNoteCount: metaResult.pinnedNoteCount,
+                        pinnedTokenEstimate: metaResult.pinnedTokenEstimate,
+                        sync: syncResult,
+                    };
+                },
+            );
+            return res.json(payload);
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/compiler/merge', async (req, res) => {
+        try {
+            const rawApiBaseUrl = String(req.body?.apiBaseUrl || 'http://127.0.0.1:5011/v1');
+            const validatedApiBaseUrl = await validateCompilerApiBaseUrl(req, rawApiBaseUrl);
+
+            const preflighted = await preflightExistingVaultPaths(req, req.body?.vaultId, req.body?.externalPath);
+            if (!preflighted) {
+                return res.status(404).json({ ok: false, error: 'Vault not found.' });
+            }
+
+            const muteSource = req.body?.muteSource !== false;
+            const payload = await withVaultIndex(
+                req,
+                {
+                    vaultId: req.body?.vaultId,
+                    externalPath: req.body?.externalPath,
+                    ...extractEmbedderPayload(req.body),
+                },
+                async ({ idx, resolved }) => {
+                    const sourceValidated = await validateNotePath(
+                        resolved.vaultDir,
+                        req.body?.sourceRelPath,
+                        { mustExist: true },
+                    );
+                    const targetValidated = await validateNotePath(
+                        resolved.vaultDir,
+                        req.body?.targetRelPath,
+                        { mustExist: true },
+                    );
+                    await assertDistinctSizedMergeTargets(sourceValidated, targetValidated);
+                    const { cleanRel: cleanSource } = sourceValidated;
+                    const { cleanRel: cleanTarget } = targetValidated;
+
+                    const metaPath = await getVaultMetaPath(req, resolved.vaultId);
+                    const meta = await readVaultMeta(metaPath);
+                    const rawApiKey = String(req.body?.apiKey || 'not-needed');
+                    let result;
+                    try {
+                        result = await mergeVaultNotesToTarget({
+                            vaultDir: resolved.vaultDir,
+                            sourceRelPath: cleanSource,
+                            targetRelPath: cleanTarget,
+                            subDir: req.body?.subDir,
+                            apiBaseUrl: validatedApiBaseUrl,
+                            apiKey: rawApiKey,
+                            model: String(req.body?.model || ''),
+                            disabledRelPaths: meta.disabledRelPaths,
+                        });
+                    } catch (mergeErr) {
+                        if (mergeErr?.statusCode === 502) {
+                            throw sanitizeCompilerUpstreamError(mergeErr, rawApiKey);
+                        }
+                        throw mergeErr;
+                    }
+
+                    const syncResult = await idx.syncVault();
+                    const preserveMutedTarget = req.body?.preserveMutedTarget === true;
+                    const metaResult = await withMetaLock(metaPath, async () => {
+                        const latestMeta = await readVaultMeta(metaPath);
+                        if (!muteSource) {
+                            const stats = computeVaultPinnedStats(idx, latestMeta);
+                            return { ...stats, disabledRelPaths: latestMeta.disabledRelPaths };
+                        }
+                        const disabledSet = new Set(latestMeta.disabledRelPaths);
+                        const pinnedSet = new Set(latestMeta.pinnedRelPaths);
+                        const unpinnedSet = new Set(latestMeta.unpinnedRelPaths);
+                        const sourceWasActive = !disabledSet.has(cleanSource);
+                        disabledSet.add(cleanSource);
+                        if (sourceWasActive && !preserveMutedTarget) {
+                            disabledSet.delete(cleanTarget);
+                        }
+                        pinnedSet.delete(cleanSource);
+                        const srcRow = idx.db.prepare('SELECT is_constant FROM pages WHERE rel_path = ?').get(cleanSource);
+                        if (Number(srcRow?.is_constant ?? 0) !== 0) {
+                            unpinnedSet.add(cleanSource);
+                        }
+                        const updatedMeta = await writeVaultMetaAtomic(metaPath, {
+                            disabledRelPaths: [...disabledSet],
+                            pinnedRelPaths: [...pinnedSet],
+                            unpinnedRelPaths: [...unpinnedSet],
+                        });
+                        const stats = computeVaultPinnedStats(idx, updatedMeta);
+                        return { ...stats, disabledRelPaths: updatedMeta.disabledRelPaths };
+                    });
+
+                    return {
+                        ok: true,
+                        vaultId: resolved.vaultId,
+                        sourceRelPath: cleanSource,
+                        targetRelPath: cleanTarget,
+                        sourceMuted: muteSource,
+                        indexRelPath: result.indexRelPath,
+                        merged: result.merged,
+                        disabledRelPaths: metaResult.disabledRelPaths,
+                        pinnedNoteCount: metaResult.pinnedNoteCount,
+                        pinnedTokenEstimate: metaResult.pinnedTokenEstimate,
                         sync: syncResult,
                     };
                 },

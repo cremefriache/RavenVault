@@ -1421,6 +1421,8 @@ export function createCompilerSection(doc, {
             compileLabelId: 'st_vault_rag_modal_compile_doc_label',
             compileInputId: 'st_vault_rag_modal_compile_doc',
             compileActiveNoteBtnId: 'st_vault_rag_modal_compile_active_note_btn',
+            mergeTargetId: 'st_vault_rag_modal_merge_target',
+            mergeNoteBtnId: 'st_vault_rag_modal_merge_note_btn',
             ...(ids || {}),
         }
         : {
@@ -1476,6 +1478,8 @@ export function createCompilerSection(doc, {
             compileInputEl: null,
             compileTrigger: null,
             compileActiveNoteBtnEl: null,
+            mergeTargetEl: null,
+            mergeNoteBtnEl: null,
         };
     }
 
@@ -1601,6 +1605,8 @@ export function createCompilerSection(doc, {
     });
 
     let compileActiveNoteBtnEl = null;
+    let mergeTargetEl = null;
+    let mergeNoteBtnEl = null;
     if (isDisclosure) {
         compileActiveNoteBtnEl = createButton(doc, {
             id: resolvedIds.compileActiveNoteBtnId,
@@ -1619,6 +1625,46 @@ export function createCompilerSection(doc, {
         append(compileRow, compileTrigger.inputEl);
         append(compileRow, compileActiveNoteBtnEl);
         append(bodyEl, compileRow);
+
+        mergeTargetEl = createEl(doc, 'select');
+        if (mergeTargetEl) {
+            mergeTargetEl.id = resolvedIds.mergeTargetId;
+            setAttr(mergeTargetEl, 'name', 'merge_target');
+            addClasses(mergeTargetEl, 'text_pole', 'is-disabled');
+            if ('disabled' in mergeTargetEl) {
+                mergeTargetEl.disabled = true;
+            }
+            setAttr(mergeTargetEl, 'aria-disabled', 'true');
+            const placeholderOpt = createEl(doc, 'option');
+            if (placeholderOpt) {
+                placeholderOpt.value = '';
+                setText(placeholderOpt, '(Select target note...)');
+                append(mergeTargetEl, placeholderOpt);
+            }
+            mergeTargetEl.value = '';
+        }
+
+        const mergeRow = createFieldRow(doc, {
+            label: 'Merge open note into:',
+            forId: resolvedIds.mergeTargetId,
+            controlNode: mergeTargetEl,
+            className: 'st-vault-rag-modal-compiler-row st-vault-rag-modal-merge-row',
+        });
+        mergeRow.setDisabled(true);
+
+        mergeNoteBtnEl = createButton(doc, {
+            id: resolvedIds.mergeNoteBtnId,
+            label: 'AI Merge Into Target',
+            icon: 'fa-code-merge',
+            variant: 'secondary',
+            size: 'xs',
+            disabled: true,
+            className: 'st-vault-rag-compile-btn st-vault-rag-btn-disabled is-disabled',
+            attrs: { 'aria-disabled': 'true' },
+            title: 'Select an existing note on the left and pick a target note to consolidate both notes with AI',
+        });
+        append(mergeRow.root, mergeNoteBtnEl);
+        append(bodyEl, mergeRow.root);
         append(bodyEl, statusEl);
     } else {
         append(bodyEl, statusEl);
@@ -1639,6 +1685,8 @@ export function createCompilerSection(doc, {
         compileInputEl: compileTrigger.inputEl,
         compileTrigger,
         compileActiveNoteBtnEl,
+        mergeTargetEl,
+        mergeNoteBtnEl,
     };
 }
 

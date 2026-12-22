@@ -1,5 +1,5 @@
 /**
- * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3.2`).
+ * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3.3`).
  *
  * Served from `/scripts/extensions/third-party/st-vault-rag/index.js` and paired with
  * the `st-vault-rag` Server Plugin (`/api/plugins/st-vault-rag/*`).
@@ -1886,6 +1886,105 @@ async function runSingleDocumentCompilation({
     return data;
 }
 
+async function runTwoNoteMerge({
+    sourceRelPath,
+    targetRelPath,
+    targetVaultId,
+    settings,
+    activeSource,
+    activeApiUrl,
+    reportCompilerProgress,
+}) {
+    if (activeSource === 'custom') {
+        const resp = await fetch(`${PLUGIN_BASE}/compiler/merge`, {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                vaultId: targetVaultId,
+                ...getEmbedderPayload(settings),
+                sourceRelPath,
+                targetRelPath,
+                apiBaseUrl: activeApiUrl,
+            }),
+        });
+        if (!resp.ok) {
+            const errText = await resp.text().catch(() => '');
+            throw new Error(
+                formatPluginHttpError(resp.status, errText, {
+                    endpoint: '/compiler/merge',
+                    compilerApiUrl: activeApiUrl,
+                }),
+            );
+        }
+        const data = await resp.json();
+        if (!data?.ok) {
+            throw new Error(data?.error || 'Note merge failed.');
+        }
+        return data;
+    }
+
+    const ctx = getStContext();
+    if (typeof ctx?.generateRaw !== 'function') {
+        throw new Error('SillyTavern Active API (generateRaw) is unavailable.');
+    }
+
+    const prepResp = await fetch(`${PLUGIN_BASE}/compiler/merge/prepare`, {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({
+            vaultId: targetVaultId,
+            sourceRelPath,
+            targetRelPath,
+        }),
+    });
+    if (!prepResp.ok) {
+        const errText = await prepResp.text().catch(() => '');
+        throw new Error(formatPluginHttpError(prepResp.status, errText, { endpoint: '/compiler/merge/prepare' }));
+    }
+    const prepData = await prepResp.json();
+    if (!prepData?.ok || !prepData.userPrompt || !prepData.systemPrompt) {
+        throw new Error(prepData?.error || 'Merge preparation failed.');
+    }
+
+    reportCompilerProgress(
+        `Synthesizing '${prepData.sourceTitle || sourceRelPath}' into '${prepData.targetTitle || targetRelPath}'...`,
+        'neutral',
+    );
+    const rawReply = await ctx.generateRaw({
+        systemPrompt: escapeStMacros(prepData.systemPrompt),
+        prompt: escapeStMacros(prepData.userPrompt),
+        responseLength: 1400,
+        trimNames: false,
+    });
+
+    reportCompilerProgress(
+        `Saving merged '${prepData.targetTitle || targetRelPath}' & indexing '${targetVaultId}'...`,
+        'neutral',
+    );
+    const finResp = await fetch(`${PLUGIN_BASE}/compiler/merge/finalize`, {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({
+            vaultId: targetVaultId,
+            ...getEmbedderPayload(settings),
+            sourceRelPath,
+            targetRelPath,
+            ...(prepData.sourceSha256 ? { sourceSha256: prepData.sourceSha256 } : {}),
+            ...(prepData.targetSha256 ? { targetSha256: prepData.targetSha256 } : {}),
+            rawReply: String(rawReply ?? ''),
+        }),
+    });
+    if (!finResp.ok) {
+        const errText = await finResp.text().catch(() => '');
+        throw new Error(formatPluginHttpError(finResp.status, errText, { endpoint: '/compiler/merge/finalize' }));
+    }
+    const finData = await finResp.json();
+    if (!finData?.ok) {
+        throw new Error(finData?.error || 'Merge finalize failed.');
+    }
+    return finData;
+}
+
 async function compileDocumentFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
     const list = Array.from(files ?? []);
     if (!list.length) return;
@@ -2182,6 +2281,8 @@ async function openVaultManagerModal() {
     const modalCompileDocLabel = modalCompiler.compileLabelEl;
     const modalCompileDocInput = modalCompiler.compileInputEl;
     const modalCompileActiveNoteBtn = modalCompiler.compileActiveNoteBtnEl;
+    const modalMergeTargetSelect = modalCompiler.mergeTargetEl;
+    const modalMergeNoteBtn = modalCompiler.mergeNoteBtnEl;
     const modalCompilerStatusEl = modalCompiler.statusEl;
 
     // Inline Confirmation & Unsaved Guard Bar (Shared Molecule)
@@ -2382,31 +2483,135 @@ async function openVaultManagerModal() {
         dirtyBadgeEl.textContent = label;
     }
 
+    function renderMergeTargetOptions() {
+        if (!modalMergeTargetSelect) return;
+        const prevSelected = String(modalMergeTargetSelect.value ?? '').trim();
+        clearElementChildren(modalMergeTargetSelect);
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+            modalMergeTargetSelect.value = '';
+            return;
+        }
+        const candidates = (Array.isArray(currentNotes) ? currentNotes : [])
+            .filter(n => n?.rel_path && n.rel_path !== loadedRelPath)
+            .slice()
+            .sort((a, b) => {
+                const aMuted = Boolean(a?.disabled) || a?.ragEnabled === false ? 1 : 0;
+                const bMuted = Boolean(b?.disabled) || b?.ragEnabled === false ? 1 : 0;
+                if (aMuted !== bMuted) return aMuted - bMuted;
+                const aLabel = String(a?.title || a?.rel_path || '');
+                const bLabel = String(b?.title || b?.rel_path || '');
+                return aLabel.localeCompare(bLabel);
+            });
+
+        const placeholderOpt = document.createElement('option');
+        if (placeholderOpt) {
+            placeholderOpt.value = '';
+            placeholderOpt.textContent = candidates.length === 0
+                ? '(No other notes in vault)'
+                : '(Select target note...)';
+            modalMergeTargetSelect.appendChild?.(placeholderOpt);
+        }
+
+        let matchedPrev = false;
+        for (const note of candidates) {
+            const rel = String(note.rel_path ?? '').trim();
+            if (!rel) continue;
+            const opt = document.createElement('option');
+            if (!opt) continue;
+            opt.value = rel;
+            const title = String(note.title || rel).trim();
+            const isMuted = Boolean(note.disabled) || note.ragEnabled === false;
+            const mutedSuffix = isMuted ? ' [muted]' : '';
+            opt.textContent = title.toLowerCase() === rel.toLowerCase()
+                ? `${rel}${mutedSuffix}`
+                : `${title} (${rel})${mutedSuffix}`;
+            if (rel === prevSelected) {
+                opt.selected = true;
+                matchedPrev = true;
+            }
+            modalMergeTargetSelect.appendChild?.(opt);
+        }
+        modalMergeTargetSelect.value = matchedPrev ? prevSelected : '';
+    }
+
     function syncModalCompileActiveNoteUi(readiness = evaluateCompilerReadiness()) {
-        if (!modalCompileActiveNoteBtn) return;
         const hasSavedNote = Boolean(
             loadedRelPath
             && currentVaultId
             && currentVaultId !== 'none'
             && String(baselineContent ?? '').trim().length > 0,
         );
-        const shouldDisable = !readiness.ready || isCompilerRunning || isBusy || !hasSavedNote;
-        if ('disabled' in modalCompileActiveNoteBtn) {
-            modalCompileActiveNoteBtn.disabled = shouldDisable;
+        const isPathRenamed = Boolean(
+            loadedRelPath
+            && String(notePathInput?.value ?? '').trim() !== loadedRelPath,
+        );
+        if (modalCompileActiveNoteBtn) {
+            const shouldDisable = !readiness.ready || isCompilerRunning || isBusy || !hasSavedNote || isPathRenamed;
+            if ('disabled' in modalCompileActiveNoteBtn) {
+                modalCompileActiveNoteBtn.disabled = shouldDisable;
+            }
+            modalCompileActiveNoteBtn.classList?.toggle?.('is-disabled', shouldDisable);
+            modalCompileActiveNoteBtn.classList?.toggle?.('st-vault-rag-btn-disabled', shouldDisable);
+            modalCompileActiveNoteBtn.setAttribute?.('aria-disabled', shouldDisable ? 'true' : 'false');
+            let nextTitle = `Split '${loadedRelPath}' into cross-linked Obsidian wiki pages and mute the original source note`;
+            if (!readiness.ready) {
+                nextTitle = readiness.message;
+            } else if (isCompilerRunning) {
+                nextTitle = 'AI Wiki Compiler is currently running...';
+            } else if (!hasSavedNote) {
+                nextTitle = 'Select an existing non-empty note on the left to split it into cross-linked Obsidian wiki pages';
+            } else if (isPathRenamed) {
+                nextTitle = 'Save or discard your note path rename before splitting this note';
+            }
+            modalCompileActiveNoteBtn.title = nextTitle;
+            modalCompileActiveNoteBtn.setAttribute?.('title', nextTitle);
         }
-        modalCompileActiveNoteBtn.classList?.toggle?.('is-disabled', shouldDisable);
-        modalCompileActiveNoteBtn.classList?.toggle?.('st-vault-rag-btn-disabled', shouldDisable);
-        modalCompileActiveNoteBtn.setAttribute?.('aria-disabled', shouldDisable ? 'true' : 'false');
-        let nextTitle = `Split '${loadedRelPath}' into cross-linked Obsidian wiki pages and mute the original source note`;
-        if (!readiness.ready) {
-            nextTitle = readiness.message;
-        } else if (isCompilerRunning) {
-            nextTitle = 'AI Wiki Compiler is currently running...';
-        } else if (!hasSavedNote) {
-            nextTitle = 'Select an existing non-empty note on the left to split it into cross-linked Obsidian wiki pages';
+
+        const mergeCandidatesCount = (Array.isArray(currentNotes) ? currentNotes : [])
+            .filter(n => n?.rel_path && n.rel_path !== loadedRelPath)
+            .length;
+        const selectDisabled = !readiness.ready || isCompilerRunning || isBusy || !hasSavedNote || isPathRenamed || mergeCandidatesCount === 0;
+        if (modalMergeTargetSelect) {
+            if ('disabled' in modalMergeTargetSelect) {
+                modalMergeTargetSelect.disabled = selectDisabled;
+            }
+            modalMergeTargetSelect.classList?.toggle?.('is-disabled', selectDisabled);
+            modalMergeTargetSelect.setAttribute?.('aria-disabled', selectDisabled ? 'true' : 'false');
+            modalMergeTargetSelect.parentElement?.classList?.toggle?.('is-disabled', selectDisabled);
         }
-        modalCompileActiveNoteBtn.title = nextTitle;
-        modalCompileActiveNoteBtn.setAttribute?.('title', nextTitle);
+
+        if (modalMergeNoteBtn) {
+            const selectedTarget = String(modalMergeTargetSelect?.value ?? '').trim();
+            const hasValidTarget = Boolean(
+                selectedTarget
+                && selectedTarget !== loadedRelPath
+                && (Array.isArray(currentNotes) ? currentNotes : []).some(n => n?.rel_path === selectedTarget),
+            );
+            const btnDisabled = selectDisabled || !hasValidTarget;
+            if ('disabled' in modalMergeNoteBtn) {
+                modalMergeNoteBtn.disabled = btnDisabled;
+            }
+            modalMergeNoteBtn.classList?.toggle?.('is-disabled', btnDisabled);
+            modalMergeNoteBtn.classList?.toggle?.('st-vault-rag-btn-disabled', btnDisabled);
+            modalMergeNoteBtn.setAttribute?.('aria-disabled', btnDisabled ? 'true' : 'false');
+
+            let mergeTitle = `Merge '${loadedRelPath}' into '${selectedTarget}' with AI and mute '${loadedRelPath}'`;
+            if (!readiness.ready) {
+                mergeTitle = readiness.message;
+            } else if (isCompilerRunning) {
+                mergeTitle = 'AI Wiki Compiler is currently running...';
+            } else if (!hasSavedNote) {
+                mergeTitle = 'Select an existing non-empty note on the left to merge it into another vault note';
+            } else if (isPathRenamed) {
+                mergeTitle = 'Save or discard your note path rename before merging this note';
+            } else if (mergeCandidatesCount === 0) {
+                mergeTitle = 'At least 2 notes are required in this vault to merge notes';
+            } else if (!hasValidTarget) {
+                mergeTitle = 'Choose a target note from the dropdown to merge the open note into';
+            }
+            modalMergeNoteBtn.title = mergeTitle;
+            modalMergeNoteBtn.setAttribute?.('title', mergeTitle);
+        }
     }
 
     function syncModalActionStates() {
@@ -2665,6 +2870,7 @@ async function openVaultManagerModal() {
             baselineContent = savedContent;
             loadedRelPath = savedPath;
             renderNotesList();
+            renderMergeTargetOptions();
             syncDirtyBadge();
             syncModalActionStates();
             setModalStatus(`Loaded ${savedPath}.`, 'neutral');
@@ -2687,6 +2893,7 @@ async function openVaultManagerModal() {
         baselineContent = NEW_NOTE_TEMPLATE;
         loadedRelPath = '';
         renderNotesList();
+        renderMergeTargetOptions();
         syncDirtyBadge();
         syncModalActionStates();
         setModalStatus('Enter a .md path (e.g. lore/new-note.md) and press Ctrl+S or click Save Note.', 'neutral');
@@ -2872,6 +3079,8 @@ async function openVaultManagerModal() {
                         toggleEl.checked = !note.disabled;
                         syncNoteRowPinControl(pinEl, note, { busy: pinInFlightRelPaths.has(targetRel) });
                         updateModalPinnedSummaryFromResponse(data);
+                        renderMergeTargetOptions();
+                        syncModalCompileActiveNoteUi();
                         setModalStatus(`${targetRel}: ${note.disabled ? 'disabled' : 'enabled'} for RAG.`, 'neutral');
                         void refreshDrawerPinnedSummary();
                     } catch (err) {
@@ -2947,6 +3156,7 @@ async function openVaultManagerModal() {
             modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
             syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
             renderNotesList();
+            renderMergeTargetOptions();
             syncModalActionStates();
             setModalStatus(
                 cachedVaultList.length === 0
@@ -2973,6 +3183,7 @@ async function openVaultManagerModal() {
             currentNotes = Array.isArray(data.notes) ? data.notes : [];
             updateModalPinnedSummaryFromResponse(data);
             renderNotesList();
+            renderMergeTargetOptions();
             syncModalActionStates();
             setModalStatus(`Loaded ${currentNotes.length} note(s) from '${currentVaultId}'.`, 'neutral');
         } catch (err) {
@@ -2980,6 +3191,7 @@ async function openVaultManagerModal() {
             modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
             syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
             renderNotesList();
+            renderMergeTargetOptions();
             syncModalActionStates();
             setModalStatus(`Failed to load notes: ${err.message}`, 'error');
         }
@@ -3431,14 +3643,26 @@ async function openVaultManagerModal() {
             || isCompilerRunning
             || isBusy
             || !loadedRelPath
+            || String(notePathInput?.value ?? '').trim() !== loadedRelPath
             || !String(baselineContent ?? '').trim()
         ) {
             return;
         }
+        const initialSourceRelPath = loadedRelPath;
         void guardUnsavedIfNeeded('split note', async () => {
             const sourceRelPath = loadedRelPath;
             const rawText = String(baselineContent ?? '');
-            if (!sourceRelPath || !rawText.trim()) return;
+            if (
+                !evaluateCompilerReadiness().ready
+                || isCompilerRunning
+                || isBusy
+                || !sourceRelPath
+                || sourceRelPath !== initialSourceRelPath
+                || String(notePathInput?.value ?? '').trim() !== sourceRelPath
+                || !rawText.trim()
+            ) {
+                return;
+            }
             const targetVaultId = modalImportHooks.vaultId;
             const liveSettings = getSettings();
             const activeSource = liveSettings.compilerSource;
@@ -3532,6 +3756,97 @@ async function openVaultManagerModal() {
                 refreshCompilerUi({ preserveStatus: true });
             }
         }, modalCompileActiveNoteBtn);
+    });
+
+    modalMergeTargetSelect?.addEventListener?.('change', () => {
+        syncModalCompileActiveNoteUi();
+    });
+
+    modalMergeNoteBtn?.addEventListener?.('click', () => {
+        const chosenTargetRelPath = String(modalMergeTargetSelect?.value ?? '').trim();
+        if (
+            !evaluateCompilerReadiness().ready
+            || isCompilerRunning
+            || isBusy
+            || !loadedRelPath
+            || String(notePathInput?.value ?? '').trim() !== loadedRelPath
+            || !chosenTargetRelPath
+            || chosenTargetRelPath === loadedRelPath
+            || !String(baselineContent ?? '').trim()
+        ) {
+            return;
+        }
+        const initialSourceRelPath = loadedRelPath;
+        const initialTargetRelPath = chosenTargetRelPath;
+        void guardUnsavedIfNeeded('merge note', async () => {
+            const sourceRelPath = loadedRelPath;
+            const targetRelPath = String(modalMergeTargetSelect?.value || initialTargetRelPath).trim();
+            if (
+                !evaluateCompilerReadiness().ready
+                || isCompilerRunning
+                || isBusy
+                || !sourceRelPath
+                || sourceRelPath !== initialSourceRelPath
+                || String(notePathInput?.value ?? '').trim() !== sourceRelPath
+                || !targetRelPath
+                || sourceRelPath === targetRelPath
+                || !String(baselineContent ?? '').trim()
+                || !(Array.isArray(currentNotes) && currentNotes.some(n => n?.rel_path === targetRelPath))
+            ) {
+                return;
+            }
+            const targetVaultId = modalImportHooks.vaultId;
+            const liveSettings = getSettings();
+            const activeSource = liveSettings.compilerSource;
+            const activeApiUrl = liveSettings.compilerApiUrl;
+            const reportCompilerProgress = (msg, state = 'neutral') => {
+                setModalStatus(msg, state);
+                setCompilerStatusAll(msg, state);
+            };
+
+            isCompilerRunning = true;
+            setModalBusy(true);
+            refreshCompilerUi({ preserveStatus: true });
+            try {
+                const startMsg = `Merging '${sourceRelPath}' into '${targetRelPath}'...`;
+                reportCompilerProgress(startMsg, 'neutral');
+                notifyToast('info', startMsg);
+
+                const data = await runTwoNoteMerge({
+                    sourceRelPath,
+                    targetRelPath,
+                    targetVaultId,
+                    settings: liveSettings,
+                    activeSource,
+                    activeApiUrl,
+                    reportCompilerProgress,
+                });
+
+                await reloadModalAll(targetVaultId);
+                void refreshDrawerPinnedSummary();
+                const mergedRel = String(data?.targetRelPath || targetRelPath).trim();
+                if (!isEditorDirty() && mergedRel && currentNotes.some(n => n.rel_path === mergedRel)) {
+                    await loadNoteIntoEditor(mergedRel);
+                }
+
+                const mutedFlag = data?.sourceMuted !== false;
+                const doneMsg = mutedFlag
+                    ? `Merged '${sourceRelPath}' into '${mergedRel}' in '${targetVaultId}' and muted '${sourceRelPath}'!`
+                    : `Merged '${sourceRelPath}' into '${mergedRel}' in '${targetVaultId}'!`;
+                reportCompilerProgress(doneMsg, 'success');
+                notifyToast('success', doneMsg);
+            } catch (err) {
+                console.error('[RavenVault] Merge notes failed:', err);
+                const failMsg = `Merge failed: ${err.message}`;
+                setModalStatus(failMsg, 'error');
+                setCompilerStatusAll(failMsg, 'error');
+                notifyToast('error', failMsg);
+            } finally {
+                isCompilerRunning = false;
+                setModalBusy(false);
+                refreshCompilerUi({ preserveStatus: true });
+            }
+        }, modalMergeNoteBtn);
     });
 
     modalCompileDocInput?.addEventListener?.('change', async (ev) => {

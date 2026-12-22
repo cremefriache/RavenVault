@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { bufferToFloat32, createVaultEmbedder, float32ToBuffer } from '../core/embedder.mjs';
-import { buildCompiledVaultFiles, planWikiCompilation } from '../core/doc-compiler.mjs';
+import { buildCompiledVaultFiles, buildMergedNoteFile, planWikiCompilation, prepareNoteMerge } from '../core/doc-compiler.mjs';
 import { convertLorebookToMarkdownNotes } from '../core/lorebook-converter.mjs';
 import { estimateTokens, parseMarkdownNote, slugifyId } from '../core/markdown-parser.mjs';
 import { buildSafeFts5Query, escapeStMacros, ObsidianVaultIndex, queryVaultsUnified } from '../core/vault-index.mjs';
@@ -142,6 +142,22 @@ describe('RavenVault Core Parser, Lorebook Converter & Macro Safety', () => {
         });
         assert.equal(built2.mergedCount, 1);
         assert.ok(built2.pageFiles[0].content.includes('constant: true'));
+
+        // v1.3.3: 1-click two-note AI consolidation (prepareNoteMerge + buildMergedNoteFile)
+        const prepTwo = prepareNoteMerge({
+            sourceRelPath: 'wiki/characters/retired-adventurers.md',
+            sourceContent: '---\ntitle: "Retired Adventurers"\n---\n# Retired Adventurers\n\nMentor urchins in taverns.\n',
+            targetRelPath: 'wiki/lore/grey-beard.md',
+            targetContent: '---\ntitle: "Grey-Beard"\nconstant: true\n---\n# Grey-Beard\n\nTowns provide free room and board.\n',
+            existingPages,
+        });
+        assert.ok(prepTwo.aliases.includes('Retired Adventurers'));
+        const builtTwo = buildMergedNoteFile({
+            prepared: prepTwo,
+            rawReply: '# Grey-Beard\n\nVeteran mentors (Retired Adventurers) receive free room and board in [[Edan]].',
+        });
+        assert.ok(builtTwo.targetFile.content.includes('"Retired Adventurers"'));
+        assert.ok(builtTwo.targetFile.content.includes('constant: true'));
     });
 });
 

@@ -1,6 +1,10 @@
 RavenVault Changelog
 ====================
 
+v1.3.3
+------
+- Added **1-Click Two-Note AI Consolidation (`Merge open note into:` -> `AI Merge Into Target`)** inside the Vault Manager's Optional AI Wiki Compiler (`#st_vault_rag_modal_merge_target` + `#st_vault_rag_modal_merge_note_btn`, backed by `prepareNoteMerge` / `buildMergedNoteFile` / `mergeVaultNotesToTarget` and `/compiler/merge/prepare`, `/compiler/merge/finalize`, `/compiler/merge`): fold any open note into any other vault note with a single click using either SillyTavern's Active API (`generateRaw`) or a verified Custom `/v1` endpoint—automatically adding the folded note's title & aliases to the target note's `aliases`, unioning `tags`/`related`/`sources`, enforcing strictest `visibility: secret` (`known_by` intersection when both notes are secret), unwrapping self-`[[wikilinks]]`, updating `wiki/index.md` if present, and atomically unpinning + muting the folded source note without deleting it from disk.
+
 v1.3.2
 ------
 - Added **Additive Multi-Document Wiki Merging** across `AI Compile Doc to Wiki`, `AI Split Open Note to Wiki`, and `vault:cli -- compile`: compiling a 2nd/3rd/Nth document into an existing vault now detects matching entity notes (by slug, title, or alias), feeds the existing note's Markdown body alongside new excerpts into Pass 2 so existing lore is enriched rather than overwritten, unions `aliases`/`tags`/`related` frontmatter while preserving user `constant: true` / `visibility: secret` / `known_by` settings, seeds cross-document `[[wikilinks]]` to prior vault notes, excludes muted notes & the currently-splitting source monolith from self-collision, and maintains a cumulative `wiki/index.md` catalog across all active wiki pages.
