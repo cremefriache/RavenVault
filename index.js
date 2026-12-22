@@ -1,5 +1,5 @@
 /**
- * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3`).
+ * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3.1`).
  *
  * Served from `/scripts/extensions/third-party/st-vault-rag/index.js` and paired with
  * the `st-vault-rag` Server Plugin (`/api/plugins/st-vault-rag/*`).
@@ -21,6 +21,20 @@ import { removeReasoningFromString } from '../../../reasoning.js';
 import { getFileText } from '../../../utils.js';
 import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
+import {
+    createBadge,
+    createButton,
+    createCompilerSection,
+    createConfirmBar,
+    createEmptyStateCard,
+    createImportToolbar,
+    createNoteRow,
+    createOnboardingCard,
+    createRetrievalPreview,
+    createStatusLine,
+    createWalkthroughView,
+    getNotePinTooltip,
+} from './molecules.js';
 
 export const EXTENSION_NAME = 'st_vault_rag';
 export const EXTENSION_PROMPT_KEY = 'st_vault_rag';
@@ -36,7 +50,15 @@ const ALLOWED_EMBEDDER_SECRET_KEYS = new Set(['', 'api_key_openai', 'api_key_ope
 const ALLOWED_SCOPES = new Set(['all', 'global', 'character', 'group', 'chat']);
 const ALLOWED_SELECT_SCOPES = new Set(['global', 'character', 'group', 'chat']);
 const ALLOWED_RETURN_MODES = new Set(['prompt', 'json', 'paths']);
+const ALLOWED_COMPILER_SOURCES = new Set(['st_active', 'custom']);
 const NEW_NOTE_TEMPLATE = '---\ntitle: ""\ntype: lore\nvisibility: public\n---\n\n';
+
+export const SCENE_GROUNDING_PROMPT_TEMPLATE = [
+    '[Canon Ground Truth — Active Setting & Customs]',
+    'Treat the retrieved canon below as binding truth for sensory details, architecture, local customs, coinage, laws, and NPCs—overriding generic fantasy defaults. Weave relevant details naturally into the scene without lore-dumping, and keep [Secret] lore hidden from unauthorized characters.',
+    '{{text}}',
+    '[/Canon Ground Truth]',
+].join('\n');
 
 const DEFAULT_SETTINGS = Object.freeze({
     enabled: false,
@@ -59,13 +81,25 @@ const DEFAULT_SETTINGS = Object.freeze({
     role: extension_prompt_roles?.USER ?? 1,
     scanWorldInfo: false,
     promptTemplate: '{{text}}',
+    compilerSource: 'st_active',
     compilerApiUrl: 'http://127.0.0.1:5001/v1',
 });
 
 let cachedVaultList = [];
+let cachedVaultCounts = {};
+let cachedTotalNotes = null;
+let hasFetchedVaultList = false;
+let hasSyncedInitialOverrides = false;
+let prevActiveOverridesCount = 0;
 let initialized = false;
 let serverPluginAvailable = true;
 let serverPluginLastError = '';
+let compilerTestedUrl = '';
+let compilerTestedModelCount = null;
+let observedOnlineStatus = null;
+let lastSeenCtxOnlineStatus = undefined;
+let isCompilerRunning = false;
+let isCompilerTesting = false;
 let lastQueryMeta = {
     text: '',
     latencyMs: 0,
@@ -76,6 +110,141 @@ let lastQueryMeta = {
     telemetry: null,
 };
 let activeModalRefreshBanner = null;
+let activeModalCompilerRefs = null;
+let cachedDrawerPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+let pinnedSummaryRequestSeq = 0;
+
+function getStContext() {
+    return typeof globalThis.SillyTavern?.getContext === 'function'
+        ? globalThis.SillyTavern.getContext()
+        : getContext();
+}
+
+export function getLiveMaxContext(context = getStContext()) {
+    const raw = Number(context?.maxContext);
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    return Math.floor(raw);
+}
+
+export function evaluatePinnedContextNotice({
+    pinnedNoteCount = 0,
+    pinnedTokenEstimate = 0,
+    maxContext = 0,
+} = {}) {
+    const count = Math.max(0, Math.round(Number(pinnedNoteCount) || 0));
+    if (count <= 0) {
+        return { hidden: true, tone: 'neutral', text: '' };
+    }
+    const tokens = Math.max(0, Math.round(Number(pinnedTokenEstimate) || 0));
+    const limit = Math.max(0, Math.floor(Number(maxContext) || 0));
+    const noteWord = count === 1 ? 'note' : 'notes';
+
+    if (limit <= 0) {
+        return {
+            hidden: false,
+            tone: 'accent',
+            text: `Always active: ${count} ${noteWord} (~${tokens} tok)`,
+        };
+    }
+
+    const ratio = tokens / limit;
+    const pct = Math.round(ratio * 100);
+
+    if (ratio < 0.25) {
+        return {
+            hidden: false,
+            tone: 'accent',
+            text: `Always active: ${count} ${noteWord} (~${tokens} tok \u00B7 ${pct}% of ${limit} context)`,
+        };
+    }
+    if (ratio < 0.80) {
+        return {
+            hidden: false,
+            tone: 'warn',
+            text: `Always-active notes use ~${tokens} tokens (${pct}% of your ${limit} context limit), leaving less room for chat history.`,
+        };
+    }
+    return {
+        hidden: false,
+        tone: 'danger',
+        text: `Always-active notes (~${tokens} tokens) exceed or nearly fill your SillyTavern context limit (${limit} tokens). Unpin large compendium files or move core rules into a smaller note.`,
+    };
+}
+
+export function syncPinnedContextNoticeEl(
+    el,
+    summary = cachedDrawerPinnedSummary,
+    context = getStContext(),
+) {
+    if (!el) return null;
+    const maxContext = getLiveMaxContext(context);
+    const notice = evaluatePinnedContextNotice({
+        pinnedNoteCount: summary?.pinnedNoteCount ?? 0,
+        pinnedTokenEstimate: summary?.pinnedTokenEstimate ?? 0,
+        maxContext,
+    });
+    if (notice.hidden) {
+        setStatusElementState(el, '', 'neutral');
+        setElementHidden(el, true, '');
+        return notice;
+    }
+    setStatusElementState(el, notice.text, notice.tone);
+    setElementHidden(el, false, '');
+    return notice;
+}
+
+export async function refreshDrawerPinnedSummary(context = getStContext()) {
+    const reqSeq = ++pinnedSummaryRequestSeq;
+    const noticeEl = getById('st_vault_rag_pinned_context_notice');
+    const tiers = resolveActiveTiers(context);
+    if (!serverPluginAvailable || computeIsNullLibrary() || tiers.length === 0) {
+        cachedDrawerPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+        syncPinnedContextNoticeEl(noticeEl, cachedDrawerPinnedSummary, context);
+        return cachedDrawerPinnedSummary;
+    }
+
+    const settings = getSettings();
+    try {
+        const resp = await fetch(`${PLUGIN_BASE}/vaults/pinned-summary`, {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({
+                vaultId: tiers[0].vaultId,
+                tiers,
+                externalPath: settings.externalPath,
+                ...getEmbedderPayload(settings),
+            }),
+        });
+        if (reqSeq !== pinnedSummaryRequestSeq) {
+            return cachedDrawerPinnedSummary;
+        }
+        if (!resp?.ok) {
+            cachedDrawerPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+            syncPinnedContextNoticeEl(noticeEl, cachedDrawerPinnedSummary, context);
+            return cachedDrawerPinnedSummary;
+        }
+        const data = await resp.json();
+        if (reqSeq !== pinnedSummaryRequestSeq) {
+            return cachedDrawerPinnedSummary;
+        }
+        cachedDrawerPinnedSummary = {
+            pinnedNoteCount: Math.max(0, Number(data?.pinnedNoteCount ?? 0) || 0),
+            pinnedTokenEstimate: Math.max(0, Number(data?.pinnedTokenEstimate ?? 0) || 0),
+        };
+        syncPinnedContextNoticeEl(noticeEl, cachedDrawerPinnedSummary, context);
+        return cachedDrawerPinnedSummary;
+    } catch {
+        if (reqSeq === pinnedSummaryRequestSeq) {
+            cachedDrawerPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+            syncPinnedContextNoticeEl(noticeEl, cachedDrawerPinnedSummary, context);
+        }
+        return cachedDrawerPinnedSummary;
+    }
+}
+
+function normalizeCompilerUrlKey(url) {
+    return String(url ?? '').trim().replace(/\/+$/, '');
+}
 
 function clampInt(value, min, max, fallback) {
     const parsed = Number(value);
@@ -97,14 +266,51 @@ function notifyToast(level, message, title = 'RavenVault') {
     }
 }
 
+function stateToTone(state) {
+    if (state === 'success' || state === 'ready') return 'ready';
+    if (state === 'warning' || state === 'warn') return 'warn';
+    if (state === 'error' || state === 'danger') return 'danger';
+    if (state === 'accent') return 'accent';
+    return 'neutral';
+}
+
 function setStatusElementState(el, message, state = 'neutral') {
     if (!el) return;
     if (typeof message === 'string') {
         el.textContent = message;
     }
-    el.classList?.toggle?.('is-error', state === 'error');
-    el.classList?.toggle?.('is-warning', state === 'warning');
-    el.classList?.toggle?.('is-success', state === 'success');
+    const tone = stateToTone(state);
+    el.setAttribute?.('data-tone', tone);
+    if (el.dataset) {
+        el.dataset.tone = tone;
+    }
+    el.classList?.toggle?.('is-error', state === 'error' || tone === 'danger');
+    el.classList?.toggle?.('is-warning', state === 'warning' || tone === 'warn');
+    el.classList?.toggle?.('is-success', state === 'success' || tone === 'ready');
+}
+
+function getById(id) {
+    return typeof document !== 'undefined' && typeof document.getElementById === 'function'
+        ? document.getElementById(id)
+        : null;
+}
+
+function hasFullDom() {
+    return typeof document !== 'undefined'
+        && typeof document.createElement === 'function'
+        && typeof document.createElement('div')?.appendChild === 'function';
+}
+
+function clearElementChildren(el) {
+    if (!el) return;
+    if (typeof el.replaceChildren === 'function') {
+        el.replaceChildren();
+    } else {
+        el.innerHTML = '';
+    }
+    if (Array.isArray(el.children)) {
+        el.children.length = 0;
+    }
 }
 
 function setElementHidden(el, shouldHide, visibleDisplay = '') {
@@ -182,7 +388,11 @@ function getSettings() {
     settings.embedderSecretKey = ALLOWED_EMBEDDER_SECRET_KEYS.has(rawSecretKey)
         ? rawSecretKey
         : '';
-    settings.compilerApiUrl = typeof settings.compilerApiUrl === 'string' && settings.compilerApiUrl.trim()
+    const rawCompilerSource = String(settings.compilerSource ?? '').trim().toLowerCase();
+    settings.compilerSource = ALLOWED_COMPILER_SOURCES.has(rawCompilerSource)
+        ? rawCompilerSource
+        : DEFAULT_SETTINGS.compilerSource;
+    settings.compilerApiUrl = typeof settings.compilerApiUrl === 'string'
         ? settings.compilerApiUrl.trim()
         : DEFAULT_SETTINGS.compilerApiUrl;
     if ('embedderApiKey' in settings) {
@@ -213,7 +423,7 @@ export function formatPluginHttpError(status, rawText = '', { endpoint = '', com
 
     if (endpoint === '/compile' && code === 502 && /upstream compiler request failed:\s*fetch failed/i.test(parsedError || body)) {
         const urlLabel = compilerApiUrl || getSettings().compilerApiUrl || DEFAULT_SETTINGS.compilerApiUrl;
-        return `Compiler LLM unreachable at ${urlLabel}. Use 'Import Notes & Docs' for instant 0-LLM indexing of .txt/.md/.pdf/.docx, or set Compiler LLM URL in Advanced Settings.`;
+        return `Compiler LLM unreachable at ${urlLabel}. Use 'Import Notes & Docs' for instant 0-LLM indexing of .txt/.md/.pdf/.docx, or set Compiler LLM URL under Import & Add Lore.`;
     }
 
     if (parsedError) {
@@ -367,21 +577,77 @@ function formatTierChainText(context = getContext()) {
     return tiers.map(t => `${labelForTier(t.tier)} (${t.vaultId})`).join(' > ');
 }
 
-function refreshTargetIndicators(context = getContext()) {
-    if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
-        const tiersText = formatTierChainText(context);
-        const writeTarget = getTargetWriteVaultId(context);
+function computeIsNullLibrary(vaults = cachedVaultList, totalNotes = cachedTotalNotes, settings = getSettings()) {
+    const hasCustomVaultDir = Boolean(String(settings?.externalPath || settings?.vaultDir || '').trim());
+    const hasNumericTotalNotes = typeof totalNotes === 'number' && Number.isFinite(totalNotes);
+    return !hasCustomVaultDir && (vaults.length === 0 || (hasNumericTotalNotes && totalNotes === 0));
+}
 
-        const targetEl = document.getElementById('st_vault_rag_target_indicator');
-        if (targetEl) {
-            targetEl.textContent = `Active tiers: ${tiersText} \u00B7 Importing into: ${writeTarget}`;
-        }
+function syncLibraryStateUi() {
+    const isNull = computeIsNullLibrary();
+    setElementHidden(getById('st_vault_rag_empty_onboarding'), !isNull, '');
+    setElementHidden(getById('st_vault_rag_vault_card'), isNull, '');
+    setElementHidden(getById('st_vault_rag_import_details'), isNull, '');
+    setElementHidden(getById('st_vault_rag_preview_details'), isNull, '');
+}
 
-        const drawerImportEl = document.getElementById('st_vault_rag_drawer_import_target');
-        if (drawerImportEl) {
-            drawerImportEl.textContent = `Importing into: ${writeTarget}`;
+function formatTargetIndicatorText(context = getContext()) {
+    const settings = getSettings();
+    const tiers = resolveActiveTiers(context);
+    const globalTier = tiers.find(t => t.tier === 'global');
+    const overrideTiers = tiers.filter(t => t.tier !== 'global');
+
+    const tierLabel = tier => {
+        if (tier === 'chat') return 'Chat';
+        if (tier === 'group') return 'Group';
+        if (tier === 'character') return 'Character';
+        return 'Vault';
+    };
+
+    const formatVaultWithCount = (vaultId, includeCount) => {
+        if (!includeCount) return vaultId;
+        const count = cachedVaultCounts?.[vaultId];
+        if (typeof count === 'number' && Number.isFinite(count)) {
+            return `${vaultId} (${count} ${count === 1 ? 'note' : 'notes'})`;
         }
+        return vaultId;
+    };
+
+    const parts = [];
+    if (globalTier) {
+        parts.push(formatVaultWithCount(globalTier.vaultId, Boolean(settings.enabled)));
     }
+    for (const ov of overrideTiers) {
+        const prefix = `${tierLabel(ov.tier)}: ${ov.vaultId}`;
+        parts.push(parts.length > 0 ? `+ ${prefix}` : prefix);
+    }
+
+    const summary = parts.join(' ');
+    if (!settings.enabled) {
+        if (!summary) {
+            return cachedVaultList.length === 0 ? 'Paused' : 'Paused \u00B7 No vault selected';
+        }
+        return `Paused \u00B7 ${summary}`;
+    }
+    if (!summary) {
+        return 'Active: No vault selected';
+    }
+    return `Active: ${summary}`;
+}
+
+function refreshTargetIndicators(context = getContext()) {
+    const writeTarget = getTargetWriteVaultId(context);
+
+    const targetEl = getById('st_vault_rag_target_indicator');
+    if (targetEl) {
+        targetEl.textContent = formatTargetIndicatorText(context);
+    }
+
+    const drawerImportEl = getById('st_vault_rag_drawer_import_target');
+    if (drawerImportEl) {
+        drawerImportEl.textContent = `Importing into: ${writeTarget}`;
+    }
+
     if (typeof activeModalRefreshBanner === 'function') {
         activeModalRefreshBanner(context);
     }
@@ -579,13 +845,38 @@ function formatRetrievalSummary(meta) {
     return `~${meta.tokenEstimate} tok \u00B7 ${meta.hitCount} hit(s) \u00B7 ${meta.linkCount} link(s) (${meta.latencyMs}ms)${fallbackSuffix}`;
 }
 
+function formatDrawerPreviewSummary(meta) {
+    if (!meta || !meta.hasRun) {
+        return 'Last turn: waiting for chat...';
+    }
+    if (meta.hitCount > 0) {
+        const noteWord = meta.hitCount === 1 ? 'note' : 'notes';
+        return `Last turn: ${meta.hitCount} ${noteWord} (~${meta.tokenEstimate} tok)`;
+    }
+    if (meta.text) {
+        return `Last turn: retrieved (~${meta.tokenEstimate} tok)`;
+    }
+    return 'Last turn: 0 hits (gated out)';
+}
+
+function syncDrawerPreviewSummary() {
+    const summaryEl = getById('st_vault_rag_preview_summary');
+    if (!summaryEl) return;
+    const text = formatDrawerPreviewSummary(lastQueryMeta);
+    const spanEl = summaryEl.querySelector?.('span');
+    if (spanEl) {
+        spanEl.textContent = text;
+    } else {
+        summaryEl.textContent = text;
+    }
+}
+
 function syncModalPreviewReadout() {
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
-    const summaryEl = document.getElementById('st_vault_rag_modal_retrieval_summary');
+    const summaryEl = getById('st_vault_rag_modal_retrieval_summary');
     if (summaryEl) {
         summaryEl.textContent = formatRetrievalSummary(lastQueryMeta);
     }
-    const modalPreviewEl = document.getElementById('st_vault_rag_modal_last_preview');
+    const modalPreviewEl = getById('st_vault_rag_modal_last_preview');
     if (modalPreviewEl) {
         modalPreviewEl.value = lastQueryMeta.text || formatGatedPreviewValue(lastQueryMeta);
     }
@@ -604,8 +895,8 @@ function updatePreviewUi(result, formattedPrompt = null) {
         telemetry,
     };
 
-    const previewEl = document.getElementById('st_vault_rag_last_preview');
-    const statusEl = document.getElementById('st_vault_rag_status_line');
+    const previewEl = getById('st_vault_rag_last_preview');
+    const statusEl = getById('st_vault_rag_status_line');
     if (previewEl) {
         previewEl.value = textToShow || formatGatedPreviewValue(lastQueryMeta);
     }
@@ -619,6 +910,7 @@ function updatePreviewUi(result, formattedPrompt = null) {
             'neutral',
         );
     }
+    syncDrawerPreviewSummary();
     syncModalPreviewReadout();
 }
 
@@ -642,23 +934,24 @@ function clearPromptAndUi({ clearUi = false } = {}) {
             hasRun: false,
             telemetry: null,
         };
-        const previewEl = document.getElementById('st_vault_rag_last_preview');
-        const statusEl = document.getElementById('st_vault_rag_status_line');
+        const previewEl = getById('st_vault_rag_last_preview');
+        const statusEl = getById('st_vault_rag_status_line');
         if (previewEl) previewEl.value = '';
         setStatusElementState(statusEl, 'Vault RAG ready', 'neutral');
+        syncDrawerPreviewSummary();
         syncModalPreviewReadout();
     }
 }
 
 function updateKvWarning(position) {
-    const warnEl = document.getElementById('st_vault_rag_kv_warning');
+    const warnEl = getById('st_vault_rag_kv_warning');
     if (!warnEl) return;
     const isNonInChat = Number(position) !== IN_CHAT_POSITION;
     setElementHidden(warnEl, !isNonInChat, 'block');
 }
 
 function updateEmbedderUi(embedderMode) {
-    const boxEl = document.getElementById('st_vault_rag_openai_embedder_box');
+    const boxEl = getById('st_vault_rag_openai_embedder_box');
     if (!boxEl) return;
     const isOpenAi = embedderMode === 'openai';
     setElementHidden(boxEl, !isOpenAi, 'flex');
@@ -666,18 +959,20 @@ function updateEmbedderUi(embedderMode) {
 
 function populateVaultSelect(selectEl, vaults, { noneLabel, selectedValue, extraValue = '', extraSuffix = '' }) {
     if (!selectEl) return;
-    selectEl.innerHTML = '';
-    if (Array.isArray(selectEl.children)) {
-        selectEl.children.length = 0;
+    clearElementChildren(selectEl);
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+        selectEl.value = selectedValue;
+        return;
     }
     const addOpt = (value, label) => {
         const opt = document.createElement('option');
+        if (!opt) return;
         opt.value = value;
         opt.textContent = label;
         if (value === selectedValue) {
             opt.selected = true;
         }
-        selectEl.appendChild(opt);
+        selectEl.appendChild?.(opt);
     };
 
     addOpt('none', noneLabel);
@@ -693,13 +988,16 @@ function populateVaultSelect(selectEl, vaults, { noneLabel, selectedValue, extra
     selectEl.value = selectedValue;
 }
 
-function refreshScopeControls(context = getContext()) {
+function refreshScopeControls(context = getContext(), { forceSyncOverridesOpen = false } = {}) {
     const settings = getSettings();
-    const globalEl = document.getElementById('st_vault_rag_vault_id');
-    const scopeLabelEl = document.getElementById('st_vault_rag_scope_label');
-    const scopeEl = document.getElementById('st_vault_rag_scope_vault_id');
-    const scopeHintEl = document.getElementById('st_vault_rag_scope_hint');
-    const chatEl = document.getElementById('st_vault_rag_chat_vault_id');
+    const globalEl = getById('st_vault_rag_vault_id');
+    const activeCountEl = getById('st_vault_rag_active_vault_count');
+    const scopeLabelEl = getById('st_vault_rag_scope_label');
+    const scopeEl = getById('st_vault_rag_scope_vault_id');
+    const scopeHintEl = getById('st_vault_rag_scope_hint');
+    const chatEl = getById('st_vault_rag_chat_vault_id');
+    const overridesDetailsEl = getById('st_vault_rag_overrides_details');
+    const overridesBadgeEl = getById('st_vault_rag_overrides_badge');
 
     const globalVal = settings.globalVaultId || 'none';
     populateVaultSelect(globalEl, cachedVaultList, {
@@ -708,6 +1006,16 @@ function refreshScopeControls(context = getContext()) {
         extraValue: globalVal !== 'none' ? globalVal : '',
         extraSuffix: cachedVaultList.length === 0 ? '(new)' : '(missing)',
     });
+
+    if (activeCountEl) {
+        const activeCount = globalVal !== 'none' ? cachedVaultCounts?.[globalVal] : undefined;
+        if (typeof activeCount === 'number' && Number.isFinite(activeCount)) {
+            activeCountEl.textContent = `${activeCount} ${activeCount === 1 ? 'note' : 'notes'}`;
+            setElementHidden(activeCountEl, false, '');
+        } else {
+            setElementHidden(activeCountEl, true, '');
+        }
+    }
 
     const isGroup = Boolean(context?.groupId);
     const avatar = isGroup ? '' : getActiveCharacterAvatar(context);
@@ -740,7 +1048,30 @@ function refreshScopeControls(context = getContext()) {
         extraSuffix: '(missing)',
     });
 
+    const activeOverridesCount = (scopeVal !== 'none' ? 1 : 0) + (chatVal !== 'none' ? 1 : 0);
+    if (overridesBadgeEl) {
+        const hasOverrides = activeOverridesCount > 0;
+        const tone = hasOverrides ? 'accent' : 'neutral';
+        overridesBadgeEl.textContent = hasOverrides ? `${activeOverridesCount} active` : 'Optional';
+        overridesBadgeEl.setAttribute?.('data-tone', tone);
+        if (overridesBadgeEl.dataset) {
+            overridesBadgeEl.dataset.tone = tone;
+        }
+    }
+    if (overridesDetailsEl) {
+        const becameActive = prevActiveOverridesCount === 0 && activeOverridesCount > 0;
+        if (forceSyncOverridesOpen || !hasSyncedInitialOverrides) {
+            overridesDetailsEl.open = activeOverridesCount > 0;
+            hasSyncedInitialOverrides = true;
+        } else if (becameActive) {
+            overridesDetailsEl.open = true;
+        }
+    }
+    prevActiveOverridesCount = activeOverridesCount;
+
     refreshTargetIndicators(context);
+    syncLibraryStateUi();
+    void refreshDrawerPinnedSummary(context);
 }
 
 /**
@@ -840,10 +1171,9 @@ function bindWalkthroughCopyButtons(rootEl) {
 }
 
 function syncPluginConnectionUi() {
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
-    const walkthroughEl = document.getElementById('st_vault_rag_setup_walkthrough');
-    const connectedViewEl = document.getElementById('st_vault_rag_connected_view');
-    const setupStatusEl = document.getElementById('st_vault_rag_setup_status');
+    const walkthroughEl = getById('st_vault_rag_setup_walkthrough');
+    const connectedViewEl = getById('st_vault_rag_connected_view');
+    const setupStatusEl = getById('st_vault_rag_setup_status');
 
     setElementHidden(walkthroughEl, serverPluginAvailable, 'flex');
     setElementHidden(connectedViewEl, !serverPluginAvailable, 'flex');
@@ -863,7 +1193,7 @@ function syncPluginConnectionUi() {
 
 async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMissing = false } = {}) {
     const settings = getSettings();
-    const statusEl = document.getElementById('st_vault_rag_status_line');
+    const statusEl = getById('st_vault_rag_status_line');
     const wasOffline = !serverPluginAvailable;
     try {
         const resp = await fetch(`${PLUGIN_BASE}/status`, { headers: getRequestHeaders() });
@@ -874,13 +1204,27 @@ async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMiss
         const data = await resp.json();
         serverPluginAvailable = true;
         serverPluginLastError = '';
+        const wasEmpty = hasFetchedVaultList && cachedVaultList.length === 0;
         if (Array.isArray(data.vaults)) {
             cachedVaultList = [...data.vaults];
+            cachedVaultCounts = data?.vaultCounts && typeof data.vaultCounts === 'object'
+                ? { ...data.vaultCounts }
+                : {};
+            cachedTotalNotes = typeof data?.totalNotes === 'number' && Number.isFinite(data.totalNotes)
+                ? data.totalNotes
+                : null;
+            hasFetchedVaultList = true;
+
             if (data.vaults.length === 0) {
                 if (!settings.globalVaultId) {
                     settings.globalVaultId = settings.vaultId || 'default';
                 }
                 settings.vaultId = settings.globalVaultId;
+            } else if (wasEmpty && settings.globalVaultId === 'none') {
+                const reconciled = data.vaults.includes('default') ? 'default' : data.vaults[0];
+                settings.globalVaultId = reconciled;
+                settings.vaultId = reconciled;
+                saveSettingsDebounced();
             } else if (settings.globalVaultId !== 'none' && !data.vaults.includes(settings.globalVaultId)) {
                 const reconciled = data.vaults.includes('default') ? 'default' : data.vaults[0];
                 settings.globalVaultId = reconciled;
@@ -890,7 +1234,11 @@ async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMiss
         }
         syncPluginConnectionUi();
         refreshScopeControls();
-        setStatusElementState(statusEl, `Vault plugin ready (${data.vaults?.length ?? 0} vault(s))`, 'neutral');
+        const vaultCount = data.vaults?.length ?? 0;
+        const readyMsg = cachedTotalNotes !== null
+            ? `Ready \u00B7 ${vaultCount} ${vaultCount === 1 ? 'vault' : 'vaults'} (${cachedTotalNotes} ${cachedTotalNotes === 1 ? 'note' : 'notes'})`
+            : `Vault plugin ready (${vaultCount} vault(s))`;
+        setStatusElementState(statusEl, readyMsg, 'neutral');
         if (toastOnReconnect && wasOffline) {
             notifyToast('success', 'RavenVault Server Plugin connected!');
         }
@@ -915,7 +1263,7 @@ async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMiss
 }
 
 function defaultDrawerSetStatus(msg, state = 'neutral') {
-    const statusEl = document.getElementById('st_vault_rag_status_line');
+    const statusEl = getById('st_vault_rag_status_line');
     setStatusElementState(statusEl, msg, state);
 }
 
@@ -1148,31 +1496,262 @@ async function importActiveBoundWorldInfo({ vaultId = null, setStatus = null, on
     });
 }
 
-async function compileDocumentFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
-    const list = Array.from(files ?? []);
-    if (!list.length) return;
-    const settings = getSettings();
-    const reportStatus = setStatus || defaultDrawerSetStatus;
-    const targetVaultId = vaultId || getTargetWriteVaultId();
-    let totalEntities = 0;
-    let lastData = null;
+function getCompilerOnlineStatus(ctx = getStContext()) {
+    if (ctx?.onlineStatus !== undefined && ctx.onlineStatus !== lastSeenCtxOnlineStatus) {
+        lastSeenCtxOnlineStatus = ctx.onlineStatus;
+        observedOnlineStatus = ctx.onlineStatus;
+    }
+    return String(observedOnlineStatus ?? ctx?.onlineStatus ?? '').trim();
+}
 
-    for (let i = 0; i < list.length; i += 1) {
-        const file = list[i];
-        const prefix = list.length > 1 ? `(${i + 1}/${list.length}) ` : '';
-        const compilingMsg = `${prefix}Compiling '${file.name}' into Obsidian Wiki pages...`;
-        reportStatus(compilingMsg, 'neutral');
-        notifyToast('info', compilingMsg);
-        const rawText = await getFileText(file);
+function evaluateCompilerReadiness(ctx = getStContext()) {
+    const settings = getSettings();
+    const source = settings.compilerSource;
+    if (source === 'custom') {
+        const currentUrl = normalizeCompilerUrlKey(settings.compilerApiUrl);
+        const ready = Boolean(currentUrl && compilerTestedUrl && compilerTestedUrl === currentUrl);
+        if (ready) {
+            const countSuffix = compilerTestedModelCount !== null
+                ? ` (${compilerTestedModelCount} model(s))`
+                : '';
+            return {
+                source,
+                ready: true,
+                state: 'success',
+                message: `Custom compiler verified: ${compilerTestedUrl}${countSuffix}`,
+            };
+        }
+        return {
+            source,
+            ready: false,
+            state: 'warning',
+            message: 'Untested \u2014 enter your /v1 URL and click Test Compiler to enable',
+        };
+    }
+
+    const status = getCompilerOnlineStatus(ctx);
+    const ready = Boolean(status && status !== 'no_connection' && typeof ctx?.generateRaw === 'function');
+    if (ready) {
+        return {
+            source,
+            ready: true,
+            state: 'success',
+            message: `Connected via SillyTavern API: ${status}`,
+        };
+    }
+    return {
+        source,
+        ready: false,
+        state: 'warning',
+        message: "Disconnected \u2014 connect an LLM in SillyTavern's API panel to enable",
+    };
+}
+
+function getCompilerDomTargets() {
+    const drawer = {
+        sourceEl: getById('st_vault_rag_compiler_source'),
+        customBoxEl: getById('st_vault_rag_compiler_custom_box'),
+        urlEl: getById('st_vault_rag_compiler_api_url'),
+        testBtnEl: getById('st_vault_rag_test_compiler_btn'),
+        statusEl: getById('st_vault_rag_compiler_status'),
+        compileLabelEl: getById('st_vault_rag_compile_doc_label'),
+        compileInputEl: getById('st_vault_rag_compile_doc'),
+    };
+    const modal = activeModalCompilerRefs || {
+        sourceEl: getById('st_vault_rag_modal_compiler_source'),
+        customBoxEl: getById('st_vault_rag_modal_compiler_custom_box'),
+        urlEl: getById('st_vault_rag_modal_compiler_api_url'),
+        testBtnEl: getById('st_vault_rag_modal_test_compiler_btn'),
+        statusEl: getById('st_vault_rag_modal_compiler_status'),
+        compileLabelEl: getById('st_vault_rag_modal_compile_doc_label'),
+        compileInputEl: getById('st_vault_rag_modal_compile_doc'),
+    };
+    return [drawer, modal];
+}
+
+function setCompilerStatusAll(msg, state = 'neutral') {
+    for (const target of getCompilerDomTargets()) {
+        if (target?.statusEl) {
+            setStatusElementState(target.statusEl, msg, state);
+        }
+    }
+}
+
+function refreshCompilerUi({ preserveStatus = false } = {}) {
+    const settings = getSettings();
+    const readiness = evaluateCompilerReadiness();
+    const isCustom = settings.compilerSource === 'custom';
+    const effectiveDisabled = !readiness.ready || isCompilerRunning;
+    const testDisabled = isCompilerTesting || isCompilerRunning;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+
+    for (const target of getCompilerDomTargets()) {
+        if (!target) continue;
+        if (target.customBoxEl) {
+            setElementHidden(target.customBoxEl, !isCustom, 'flex');
+        }
+        if (target.sourceEl) {
+            if (activeEl !== target.sourceEl) {
+                target.sourceEl.value = settings.compilerSource;
+            }
+            if ('disabled' in target.sourceEl) {
+                target.sourceEl.disabled = isCompilerRunning;
+            }
+        }
+        if (target.urlEl) {
+            if (activeEl !== target.urlEl) {
+                target.urlEl.value = settings.compilerApiUrl;
+            }
+            if ('disabled' in target.urlEl) {
+                target.urlEl.disabled = isCompilerRunning;
+            }
+        }
+        if (target.compileInputEl && 'disabled' in target.compileInputEl) {
+            target.compileInputEl.disabled = effectiveDisabled;
+        }
+        if (target.compileLabelEl) {
+            target.compileLabelEl.classList?.toggle?.('is-disabled', effectiveDisabled);
+            target.compileLabelEl.classList?.toggle?.('st-vault-rag-btn-disabled', effectiveDisabled);
+            target.compileLabelEl.setAttribute?.('aria-disabled', effectiveDisabled ? 'true' : 'false');
+        }
+        if (target.testBtnEl && 'disabled' in target.testBtnEl) {
+            target.testBtnEl.disabled = testDisabled;
+        }
+        if (typeof target.syncActiveNoteBtn === 'function') {
+            target.syncActiveNoteBtn(readiness);
+        }
+        if (target.statusEl && !isCompilerRunning && !isCompilerTesting && !preserveStatus) {
+            setStatusElementState(target.statusEl, readiness.message, readiness.state);
+        }
+    }
+
+    return readiness;
+}
+
+async function testCustomCompilerEndpoint({ urlEl = null, setStatus = null } = {}) {
+    const settings = getSettings();
+    const fallbackInput = getById('st_vault_rag_compiler_api_url');
+    const activeInput = urlEl || fallbackInput;
+    const rawUrl = String(activeInput?.value ?? settings.compilerApiUrl ?? '').trim();
+    const testedKey = normalizeCompilerUrlKey(rawUrl);
+
+    if (!testedKey) {
+        compilerTestedUrl = '';
+        compilerTestedModelCount = null;
+        const msg = 'Enter a Compiler LLM URL first.';
+        setCompilerStatusAll(msg, 'error');
+        if (typeof setStatus === 'function') {
+            setStatus(msg, 'error');
+        } else {
+            defaultDrawerSetStatus(msg, 'error');
+        }
+        refreshCompilerUi({ preserveStatus: true });
+        return false;
+    }
+
+    settings.compilerApiUrl = rawUrl;
+    saveSettingsDebounced();
+
+    isCompilerTesting = true;
+    refreshCompilerUi({ preserveStatus: true });
+    setCompilerStatusAll('Testing custom compiler endpoint...', 'neutral');
+    if (typeof setStatus === 'function') {
+        setStatus('Testing custom compiler endpoint...', 'neutral');
+    }
+
+    try {
+        const resp = await fetch(`${PLUGIN_BASE}/compiler/test`, {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ apiBaseUrl: rawUrl }),
+        });
+        const rawText = await resp.text().catch(() => '');
+        let data = null;
+        try {
+            data = rawText ? JSON.parse(rawText) : null;
+        } catch {
+            data = null;
+        }
+
+        const currentSettings = getSettings();
+        const currentKey = normalizeCompilerUrlKey(currentSettings.compilerApiUrl);
+        if (currentSettings.compilerSource !== 'custom' || currentKey !== testedKey) {
+            return false;
+        }
+
+        if (!resp.ok || !data?.ok) {
+            const errMsg = data?.error
+                ? `Compiler test failed: ${data.error}`
+                : `Compiler test failed: ${formatPluginHttpError(resp.status, rawText, { endpoint: '/compiler/test', compilerApiUrl: rawUrl })}`;
+            throw new Error(errMsg);
+        }
+
+        compilerTestedUrl = testedKey;
+        compilerTestedModelCount = data.modelCount !== null && data.modelCount !== undefined && Number.isFinite(Number(data.modelCount))
+            ? Number(data.modelCount)
+            : null;
+        const countSuffix = compilerTestedModelCount !== null
+            ? ` (${compilerTestedModelCount} model(s))`
+            : '';
+        const okMsg = `Custom compiler verified: ${testedKey}${countSuffix}`;
+        if (typeof setStatus === 'function') {
+            setStatus(okMsg, 'success');
+        } else {
+            defaultDrawerSetStatus(okMsg, 'success');
+        }
+        notifyToast('success', okMsg);
+        return true;
+    } catch (err) {
+        const currentSettings = getSettings();
+        const currentKey = normalizeCompilerUrlKey(currentSettings.compilerApiUrl);
+        if (currentSettings.compilerSource === 'custom' && currentKey === testedKey) {
+            compilerTestedUrl = '';
+            compilerTestedModelCount = null;
+            const failMsg = err?.message?.startsWith('Compiler test failed:')
+                ? err.message
+                : `Compiler test failed: ${err?.message || 'Unknown error'}`;
+            setCompilerStatusAll(failMsg, 'error');
+            if (typeof setStatus === 'function') {
+                setStatus(failMsg, 'error');
+            } else {
+                defaultDrawerSetStatus(failMsg, 'error');
+            }
+            notifyToast('error', failMsg);
+        }
+        return false;
+    } finally {
+        isCompilerTesting = false;
+        const currentSettings = getSettings();
+        const currentKey = normalizeCompilerUrlKey(currentSettings.compilerApiUrl);
+        const stale = currentSettings.compilerSource !== 'custom' || currentKey !== testedKey;
+        if (stale || compilerTestedUrl === testedKey) {
+            refreshCompilerUi();
+        } else {
+            refreshCompilerUi({ preserveStatus: true });
+        }
+    }
+}
+
+async function runSingleDocumentCompilation({
+    sourceName,
+    rawText,
+    targetVaultId,
+    settings,
+    activeSource,
+    activeApiUrl,
+    prefix = '',
+    reportCompilerProgress,
+}) {
+    if (activeSource === 'custom') {
         const resp = await fetch(`${PLUGIN_BASE}/compile`, {
             method: 'POST',
             headers: getRequestHeaders(),
             body: JSON.stringify({
                 vaultId: targetVaultId,
                 ...getEmbedderPayload(settings),
-                sourceName: file.name,
+                sourceName,
                 rawText,
-                apiBaseUrl: settings.compilerApiUrl,
+                apiBaseUrl: activeApiUrl,
             }),
         });
         if (!resp.ok) {
@@ -1180,101 +1759,204 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
             throw new Error(
                 formatPluginHttpError(resp.status, errText, {
                     endpoint: '/compile',
-                    compilerApiUrl: settings.compilerApiUrl,
+                    compilerApiUrl: activeApiUrl,
                 }),
             );
         }
         const data = await resp.json();
         if (!data.ok) {
-            const errMsg = `Compile failed: ${data.error || 'Unknown error'}`;
-            reportStatus(errMsg, 'error');
-            notifyToast('error', errMsg);
-            return;
+            throw new Error(data.error || 'Compile failed');
         }
-        totalEntities += Number(data.compiled?.entityCount ?? 0);
-        lastData = data;
+        return data;
     }
 
-    if (lastData) {
-        const doneMsg = `Compiled ${totalEntities} wiki page(s) into '${targetVaultId}' (${lastData.sync?.sectionCount ?? 0} sections)!`;
-        reportStatus(doneMsg, 'success');
-        notifyToast('success', doneMsg);
-        if (typeof onSuccess === 'function') {
-            await onSuccess(lastData);
-        } else {
-            await refreshVaultDropdown();
+    const ctx = getStContext();
+    if (typeof ctx?.generateRaw !== 'function') {
+        throw new Error('SillyTavern Active API (generateRaw) is unavailable.');
+    }
+
+    // 1. Prepare chunks
+    const prepResp = await fetch(`${PLUGIN_BASE}/compiler/prepare`, {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ rawText }),
+    });
+    if (!prepResp.ok) {
+        const errText = await prepResp.text().catch(() => '');
+        throw new Error(formatPluginHttpError(prepResp.status, errText, { endpoint: '/compiler/prepare' }));
+    }
+    const prepData = await prepResp.json();
+    if (!prepData?.ok || !Array.isArray(prepData.chunks) || prepData.chunks.length === 0) {
+        throw new Error(prepData?.error || 'Compiler prepare returned no chunks.');
+    }
+
+    const { chunks, extractSystemPrompt, chunkPrompts } = prepData;
+
+    // 2. Extract entities per chunk via SillyTavern Active API (generateRaw)
+    const rawChunkReplies = [];
+    for (let cIdx = 0; cIdx < chunks.length; cIdx += 1) {
+        reportCompilerProgress(
+            `${prefix}Extracting entities (chunk ${cIdx + 1}/${chunks.length})...`,
+            'neutral',
+        );
+        const chunkPrompt = chunkPrompts?.[cIdx]
+            ?? `Extract the distinct worldbuilding entities from chunk ${cIdx + 1}/${chunks.length}:\n\n${chunks[cIdx]}`;
+        const reply = await ctx.generateRaw({
+            systemPrompt: escapeStMacros(extractSystemPrompt),
+            prompt: escapeStMacros(chunkPrompt),
+            responseLength: 1400,
+            trimNames: false,
+        });
+        rawChunkReplies.push(String(reply ?? ''));
+    }
+
+    // 3. Plan deduplicated wiki pages
+    reportCompilerProgress(
+        `${prefix}Planning Obsidian wiki pages from extracted entities...`,
+        'neutral',
+    );
+    const planResp = await fetch(`${PLUGIN_BASE}/compiler/plan`, {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({ chunks, rawChunkReplies }),
+    });
+    if (!planResp.ok) {
+        const errText = await planResp.text().catch(() => '');
+        throw new Error(formatPluginHttpError(planResp.status, errText, { endpoint: '/compiler/plan' }));
+    }
+    const planData = await planResp.json();
+    if (!planData?.ok || !Array.isArray(planData.entities)) {
+        throw new Error(planData?.error || 'Compiler plan failed.');
+    }
+
+    const { entities, pageSystemPrompt } = planData;
+
+    // 4. Write each wiki page via SillyTavern Active API (generateRaw)
+    const rawPageReplies = [];
+    for (let eIdx = 0; eIdx < entities.length; eIdx += 1) {
+        const entity = entities[eIdx];
+        reportCompilerProgress(
+            `${prefix}Writing wiki page ${eIdx + 1}/${entities.length}: ${entity.title}...`,
+            'neutral',
+        );
+        const pageReply = await ctx.generateRaw({
+            systemPrompt: escapeStMacros(pageSystemPrompt),
+            prompt: escapeStMacros(entity.userPrompt),
+            responseLength: 900,
+            trimNames: false,
+        });
+        rawPageReplies.push(String(pageReply ?? ''));
+    }
+
+    // 5. Finalize, write Markdown files, & sync SQLite index
+    reportCompilerProgress(
+        `${prefix}Saving & indexing ${entities.length} wiki page(s) into '${targetVaultId}'...`,
+        'neutral',
+    );
+    const finResp = await fetch(`${PLUGIN_BASE}/compiler/finalize`, {
+        method: 'POST',
+        headers: getRequestHeaders(),
+        body: JSON.stringify({
+            vaultId: targetVaultId,
+            ...getEmbedderPayload(settings),
+            sourceName,
+            rawText,
+            chunkCount: chunks.length,
+            entities,
+            rawPageReplies,
+        }),
+    });
+    if (!finResp.ok) {
+        const errText = await finResp.text().catch(() => '');
+        throw new Error(formatPluginHttpError(finResp.status, errText, { endpoint: '/compiler/finalize' }));
+    }
+    const data = await finResp.json();
+    if (!data?.ok) {
+        throw new Error(data?.error || 'Compiler finalize failed.');
+    }
+    return data;
+}
+
+async function compileDocumentFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+    const list = Array.from(files ?? []);
+    if (!list.length) return;
+    if (!evaluateCompilerReadiness().ready || isCompilerRunning) {
+        return;
+    }
+
+    const settings = getSettings();
+    const activeSource = settings.compilerSource;
+    const activeApiUrl = settings.compilerApiUrl;
+    const reportStatus = setStatus || defaultDrawerSetStatus;
+    const reportCompilerProgress = (msg, state = 'neutral') => {
+        reportStatus(msg, state);
+        setCompilerStatusAll(msg, state);
+    };
+    const targetVaultId = vaultId || getTargetWriteVaultId();
+    let totalEntities = 0;
+    let lastData = null;
+
+    isCompilerRunning = true;
+    refreshCompilerUi({ preserveStatus: true });
+
+    try {
+        for (let i = 0; i < list.length; i += 1) {
+            const file = list[i];
+            const prefix = list.length > 1 ? `(${i + 1}/${list.length}) ` : '';
+            const compilingMsg = `${prefix}Compiling '${file.name}' into Obsidian Wiki pages...`;
+            reportCompilerProgress(compilingMsg, 'neutral');
+            notifyToast('info', compilingMsg);
+            const rawText = await readUploadedNoteText(file);
+
+            const data = await runSingleDocumentCompilation({
+                sourceName: file.name,
+                rawText,
+                targetVaultId,
+                settings,
+                activeSource,
+                activeApiUrl,
+                prefix,
+                reportCompilerProgress,
+            });
+
+            totalEntities += Number(data.compiled?.entityCount ?? 0);
+            lastData = data;
         }
+
+        if (lastData) {
+            const doneMsg = `Compiled ${totalEntities} wiki page(s) into '${targetVaultId}' (${lastData.sync?.sectionCount ?? 0} sections)!`;
+            reportCompilerProgress(doneMsg, 'success');
+            notifyToast('success', doneMsg);
+            if (typeof onSuccess === 'function') {
+                await onSuccess(lastData);
+            } else {
+                await refreshVaultDropdown();
+            }
+        }
+    } finally {
+        isCompilerRunning = false;
+        refreshCompilerUi({ preserveStatus: true });
     }
 }
 
 async function openPluginSetupModal(context = getContext()) {
-    const modalEl = document.createElement('div');
-    modalEl.id = 'st_vault_rag_setup_modal';
-    modalEl.className = 'st-vault-rag-setup-modal st-vault-rag-walkthrough';
-    modalEl.innerHTML = `
-        <div class="st-vault-rag-walkthrough-header">
-            <i class="fa-solid fa-feather-pointed st-vault-rag-walkthrough-icon" aria-hidden="true"></i>
-            <div class="st-vault-rag-walkthrough-heading">
-                <div class="st-vault-rag-walkthrough-title">Finish Setting Up RavenVault</div>
-                <small class="st-vault-rag-hint">
-                    SillyTavern installed the RavenVault browser UI! Enable the companion Server Plugin so RavenVault can index and search your Markdown vaults locally.
-                </small>
-            </div>
-        </div>
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+    const walkthrough = createWalkthroughView(document, {
+        mode: 'modal',
+        onCopy: (snippet, btn) => {
+            void copyTextToClipboard(snippet, btn);
+        },
+    });
+    const modalEl = walkthrough.root;
+    if (!modalEl) return;
 
-        <ol class="st-vault-rag-walkthrough-steps">
-            <li class="st-vault-rag-walkthrough-step">
-                <div class="st-vault-rag-walkthrough-step-label">
-                    <b>1. Install the Server Plugin</b>
-                    <span class="st-vault-rag-hint">(run inside your SillyTavern root folder, where <code>server.js</code> &amp; <code>plugins.js</code> live)</span>
-                </div>
-                <div class="st-vault-rag-code-row">
-                    <code class="st-vault-rag-code-snippet">node plugins.js install https://github.com/cremefriache/RavenVault.git</code>
-                    <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-copy-text="node plugins.js install https://github.com/cremefriache/RavenVault.git">Copy</button>
-                </div>
-            </li>
-            <li class="st-vault-rag-walkthrough-step">
-                <div class="st-vault-rag-walkthrough-step-label">
-                    <b>2. Enable Server Plugins</b>
-                    <span class="st-vault-rag-hint">(in <code>SillyTavern/config.yaml</code>)</span>
-                </div>
-                <div class="st-vault-rag-code-row">
-                    <code class="st-vault-rag-code-snippet">enableServerPlugins: true</code>
-                    <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-copy-text="enableServerPlugins: true">Copy</button>
-                </div>
-            </li>
-            <li class="st-vault-rag-walkthrough-step">
-                <div class="st-vault-rag-walkthrough-step-label">
-                    <b>3. Restart SillyTavern</b>
-                    <span class="st-vault-rag-hint">(requires <code>Node.js v22.5+</code> for built-in SQLite)</span>
-                </div>
-                <small class="st-vault-rag-hint">
-                    Restart <code>node server.js</code>, then click <b>Check Connection &amp; Open RavenVault</b> below.
-                </small>
-            </li>
-        </ol>
-
-        <small id="st_vault_rag_modal_setup_status" class="st-vault-rag-status is-warning" role="status" aria-live="polite">
-            Waiting for RavenVault Server Plugin...
-        </small>
-
-        <div class="st-vault-rag-action-row">
-            <button id="st_vault_rag_modal_recheck_btn" type="button" class="menu_button st-vault-rag-primary-btn">
-                <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
-                <span>Check Connection &amp; Open RavenVault</span>
-            </button>
-        </div>
-    `;
-
-    bindWalkthroughCopyButtons(modalEl);
-
-    const statusEl = modalEl.querySelector('#st_vault_rag_modal_setup_status');
-    const recheckBtn = modalEl.querySelector('#st_vault_rag_modal_recheck_btn');
+    const statusEl = walkthrough.statusEl;
+    const recheckBtn = walkthrough.recheckBtn;
     let setupPopup = null;
     let shouldOpenManagerAfterClose = false;
 
-    recheckBtn?.addEventListener('click', async () => {
-        if (recheckBtn) recheckBtn.disabled = true;
+    recheckBtn?.addEventListener?.('click', async () => {
+        if (recheckBtn && 'disabled' in recheckBtn) recheckBtn.disabled = true;
         setStatusElementState(statusEl, 'Checking connection to RavenVault Server Plugin...', 'neutral');
         try {
             const connected = await refreshVaultDropdown({ toastOnReconnect: true, toastOnStillMissing: true });
@@ -1293,7 +1975,7 @@ async function openPluginSetupModal(context = getContext()) {
                 );
             }
         } finally {
-            if (recheckBtn) recheckBtn.disabled = false;
+            if (recheckBtn && 'disabled' in recheckBtn) recheckBtn.disabled = false;
         }
     });
 
@@ -1334,134 +2016,313 @@ async function openVaultManagerModal() {
             return;
         }
     }
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
 
-    const modalEl = document.createElement('div');
-    modalEl.className = 'st-vault-rag-modal';
-    modalEl.innerHTML = `
-        <div class="st-vault-rag-modal-bar st-vault-rag-modal-topbar">
-            <label class="checkbox_label st-vault-rag-modal-enable" for="st_vault_rag_modal_enabled" title="Enable or disable passive RavenVault retrieval">
-                <input id="st_vault_rag_modal_enabled" type="checkbox" />
-                <span>Active</span>
-            </label>
-            <label for="st_vault_rag_modal_vault">Vault:</label>
-            <select id="st_vault_rag_modal_vault" class="text_pole flex1" aria-label="Select vault to view or edit"></select>
-            <input id="st_vault_rag_modal_create_name" type="text" class="text_pole flex1" placeholder="new-vault-id" aria-label="New vault ID" />
-            <button id="st_vault_rag_modal_create_btn" type="button" class="menu_button">Create Vault</button>
-            <button id="st_vault_rag_modal_delete_vault_btn" type="button" class="menu_button st-vault-rag-danger-btn" title="Delete selected vault and all its notes">Delete Vault</button>
-        </div>
+    const makeNode = (tag, { id = '', className = '', text = '', attrs = {} } = {}) => {
+        const el = document.createElement(tag);
+        if (!el) return null;
+        if (id) el.id = id;
+        if (className) el.className = className;
+        if (text) el.textContent = text;
+        for (const [key, val] of Object.entries(attrs)) {
+            if (val !== undefined && val !== null) {
+                el.setAttribute?.(key, String(val));
+            }
+        }
+        return el;
+    };
 
-        <div id="st_vault_rag_modal_context_banner" class="st-vault-rag-context-banner">
-            <div class="st-vault-rag-banner-row">
-                <span id="st_vault_rag_modal_tiers_summary" class="st-vault-rag-banner-item"></span>
-                <span id="st_vault_rag_modal_target_banner" class="st-vault-rag-target-banner"></span>
-                <span class="st-vault-rag-banner-retrieval">
-                    <span id="st_vault_rag_modal_retrieval_summary" class="st-vault-rag-banner-item"></span>
-                    <button id="st_vault_rag_modal_toggle_preview_btn" type="button" class="menu_button st-vault-rag-mini-btn" aria-expanded="false">Last Retrieval</button>
-                </span>
-            </div>
-            <div id="st_vault_rag_modal_last_preview_box" class="st-vault-rag-modal-preview-box" hidden>
-                <textarea id="st_vault_rag_modal_last_preview" class="text_pole st-vault-rag-preview" rows="4" readonly aria-label="Last retrieved lore preview" placeholder="Last retrieved lore preview will appear here..."></textarea>
-            </div>
-        </div>
+    const modalEl = makeNode('div', { className: 'st-vault-rag-modal' });
 
-        <div id="st_vault_rag_modal_import_bar" class="st-vault-rag-import-bar">
-            <span class="st-vault-rag-import-label">Import into selected vault:</span>
-            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_import_md" title="Import one or more .md, .txt, .pdf, .docx, or .epub files directly into the selected vault (0 LLM calls)">
-                <i class="fa-solid fa-file-import" aria-hidden="true"></i> Import Notes / .txt
-            </label>
-            <input id="st_vault_rag_modal_import_md" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.epub" multiple hidden />
+    // Top Vault Management Bar
+    const topBar = makeNode('div', { className: 'st-vault-rag-modal-bar st-vault-rag-modal-topbar' });
+    const enableLabel = makeNode('label', {
+        className: 'checkbox_label st-vault-rag-modal-enable',
+        attrs: {
+            for: 'st_vault_rag_modal_enabled',
+            title: 'Enable or disable passive RavenVault retrieval',
+        },
+    });
+    const modalEnabledCheckbox = makeNode('input', {
+        id: 'st_vault_rag_modal_enabled',
+        attrs: { type: 'checkbox' },
+    });
+    const enableSpan = makeNode('span', { text: 'Active' });
+    enableLabel.appendChild?.(modalEnabledCheckbox);
+    enableLabel.appendChild?.(enableSpan);
 
-            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_import_folder" title="Import an Obsidian or world lore folder (.md and .txt) into the selected vault">
-                <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Import Folder
-            </label>
-            <input id="st_vault_rag_modal_import_folder" type="file" webkitdirectory directory multiple hidden />
+    const vaultLabel = makeNode('label', {
+        text: 'Vault:',
+        attrs: { for: 'st_vault_rag_modal_vault' },
+    });
+    const vaultSelect = makeNode('select', {
+        id: 'st_vault_rag_modal_vault',
+        className: 'text_pole flex1',
+        attrs: { 'aria-label': 'Select vault to view or edit' },
+    });
+    const createNameInput = makeNode('input', {
+        id: 'st_vault_rag_modal_create_name',
+        className: 'text_pole flex1',
+        attrs: {
+            type: 'text',
+            placeholder: 'new-vault-id',
+            'aria-label': 'New vault ID',
+        },
+    });
+    const createBtn = createButton(document, {
+        id: 'st_vault_rag_modal_create_btn',
+        label: 'Create Vault',
+        icon: 'fa-plus',
+        variant: 'secondary',
+        size: 'sm',
+    });
+    const deleteVaultBtn = createButton(document, {
+        id: 'st_vault_rag_modal_delete_vault_btn',
+        label: 'Delete Vault',
+        icon: 'fa-trash',
+        variant: 'destructive',
+        size: 'sm',
+        className: 'st-vault-rag-danger-btn',
+        title: 'Delete selected vault and all its notes',
+    });
+    topBar.appendChild?.(enableLabel);
+    topBar.appendChild?.(vaultLabel);
+    topBar.appendChild?.(vaultSelect);
+    topBar.appendChild?.(createNameInput);
+    if (createBtn) topBar.appendChild?.(createBtn);
+    if (deleteVaultBtn) topBar.appendChild?.(deleteVaultBtn);
+    modalEl.appendChild?.(topBar);
 
-            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_import_lorebook" title="Import one or more SillyTavern Lorebook .json files into the selected vault (0 LLM calls)">
-                <i class="fa-solid fa-book" aria-hidden="true"></i> Import Lorebook
-            </label>
-            <input id="st_vault_rag_modal_import_lorebook" type="file" accept=".json" multiple hidden />
+    // Context & Retrieval Banner
+    const contextBanner = makeNode('div', {
+        id: 'st_vault_rag_modal_context_banner',
+        className: 'st-vault-rag-context-banner',
+    });
+    const bannerRow = makeNode('div', { className: 'st-vault-rag-banner-row' });
+    const tiersSummaryEl = makeNode('span', {
+        id: 'st_vault_rag_modal_tiers_summary',
+        className: 'st-vault-rag-banner-item',
+    });
+    const targetBannerEl = createBadge(document, {
+        id: 'st_vault_rag_modal_target_banner',
+        tone: 'accent',
+        className: 'st-vault-rag-target-banner',
+    });
+    const retrievalWrap = makeNode('span', { className: 'st-vault-rag-banner-retrieval' });
+    const retrievalSummaryEl = makeNode('span', {
+        id: 'st_vault_rag_modal_retrieval_summary',
+        className: 'st-vault-rag-banner-item',
+    });
+    const togglePreviewBtn = createButton(document, {
+        id: 'st_vault_rag_modal_toggle_preview_btn',
+        label: 'Last Retrieval',
+        variant: 'outline',
+        size: 'xs',
+        className: 'st-vault-rag-mini-btn',
+        attrs: { 'aria-expanded': 'false' },
+    });
+    retrievalWrap.appendChild?.(retrievalSummaryEl);
+    if (togglePreviewBtn) retrievalWrap.appendChild?.(togglePreviewBtn);
+    bannerRow.appendChild?.(tiersSummaryEl);
+    if (targetBannerEl) bannerRow.appendChild?.(targetBannerEl);
+    bannerRow.appendChild?.(retrievalWrap);
 
-            <button id="st_vault_rag_modal_import_active_wi" type="button" class="menu_button st-vault-rag-mini-btn" title="Import active character's bound World Info or Character Book into the selected vault">
-                <i class="fa-solid fa-book-atlas" aria-hidden="true"></i> Import Character WI
-            </button>
+    const modalPreview = createRetrievalPreview(document, {
+        id: 'st_vault_rag_modal_last_preview',
+        boxId: 'st_vault_rag_modal_last_preview_box',
+        hidden: true,
+        rows: 4,
+    });
+    const lastPreviewBox = modalPreview.root;
+    const lastPreviewEl = modalPreview.textareaEl;
+    const modalPinnedNoticeEl = createStatusLine(document, {
+        id: 'st_vault_rag_modal_pinned_notice',
+        className: 'st-vault-rag-pinned-notice',
+    });
+    if (modalPinnedNoticeEl) {
+        setElementHidden(modalPinnedNoticeEl, true);
+    }
+    contextBanner.appendChild?.(bannerRow);
+    if (modalPinnedNoticeEl) contextBanner.appendChild?.(modalPinnedNoticeEl);
+    if (lastPreviewBox) contextBanner.appendChild?.(lastPreviewBox);
+    modalEl.appendChild?.(contextBanner);
 
-            <label class="menu_button st-vault-rag-mini-btn" for="st_vault_rag_modal_compile_doc" title="Optional AI wiki-splitter: send one or more raw documents to your Compiler LLM URL to generate cross-linked Obsidian wiki pages">
-                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> AI Compile Doc
-            </label>
-            <input id="st_vault_rag_modal_compile_doc" type="file" accept=".txt,.md,.pdf,.docx,.epub" multiple hidden />
-        </div>
+    // Import Bar (Shared Molecule)
+    const modalImport = createImportToolbar(document, { layout: 'bar' });
+    if (modalImport.root) modalEl.appendChild?.(modalImport.root);
+    const modalImportMdInput = modalImport.mdInput;
+    const modalImportFolderInput = modalImport.folderInput;
+    const modalImportLorebookInput = modalImport.lorebookInput;
+    const modalImportActiveWiBtn = modalImport.activeWiBtn;
 
-        <div id="st_vault_rag_modal_confirm_bar" class="st-vault-rag-confirm-bar" role="alertdialog" aria-live="assertive" hidden>
-            <span id="st_vault_rag_modal_confirm_message" class="st-vault-rag-confirm-message"></span>
-            <div class="st-vault-rag-confirm-actions">
-                <button id="st_vault_rag_modal_confirm_yes_btn" type="button" class="menu_button st-vault-rag-danger-btn" hidden>Confirm Delete</button>
-                <button id="st_vault_rag_modal_confirm_no_btn" type="button" class="menu_button" hidden>Cancel</button>
-                <button id="st_vault_rag_modal_guard_save_btn" type="button" class="menu_button st-vault-rag-primary-btn" hidden>Save &amp; Continue</button>
-                <button id="st_vault_rag_modal_guard_discard_btn" type="button" class="menu_button st-vault-rag-danger-btn" hidden>Discard Changes</button>
-                <button id="st_vault_rag_modal_guard_cancel_btn" type="button" class="menu_button" hidden>Keep Editing</button>
-            </div>
-        </div>
+    // Modal AI Compiler Disclosure (Shared Molecule)
+    const modalCompiler = createCompilerSection(document, {
+        layout: 'disclosure',
+        defaultApiUrl: DEFAULT_SETTINGS.compilerApiUrl,
+    });
+    if (modalCompiler.root) modalEl.appendChild?.(modalCompiler.root);
+    const modalCompilerSourceSelect = modalCompiler.sourceEl;
+    const modalCompilerCustomBox = modalCompiler.customBoxEl;
+    const modalCompilerUrlInput = modalCompiler.urlEl;
+    const modalTestCompilerBtn = modalCompiler.testBtnEl;
+    const modalCompileDocLabel = modalCompiler.compileLabelEl;
+    const modalCompileDocInput = modalCompiler.compileInputEl;
+    const modalCompileActiveNoteBtn = modalCompiler.compileActiveNoteBtnEl;
+    const modalCompilerStatusEl = modalCompiler.statusEl;
 
-        <div class="st-vault-rag-modal-grid">
-            <div class="st-vault-rag-modal-pane">
-                <input id="st_vault_rag_modal_filter" type="text" class="text_pole" placeholder="Filter notes by title or path..." aria-label="Filter notes by title or path" autofocus />
-                <div id="st_vault_rag_modal_notes_list" class="st-vault-rag-modal-notes-list" role="list"></div>
-            </div>
-            <div class="st-vault-rag-modal-pane">
-                <div class="st-vault-rag-modal-bar st-vault-rag-editor-path-bar">
-                    <input id="st_vault_rag_modal_note_path" type="text" class="text_pole flex1" placeholder="folder/note-name.md" aria-label="Note relative path" />
-                    <span id="st_vault_rag_modal_dirty_badge" class="st-vault-rag-dirty-badge" data-state="ready" aria-live="polite">Ready</span>
-                </div>
-                <div class="st-vault-rag-modal-bar st-vault-rag-editor-actions">
-                    <button id="st_vault_rag_modal_new_note_btn" type="button" class="menu_button">New Note</button>
-                    <button id="st_vault_rag_modal_save_note_btn" type="button" class="menu_button st-vault-rag-primary-btn" title="Save note (Ctrl+S / Cmd+S)">Save Note</button>
-                    <button id="st_vault_rag_modal_delete_note_btn" type="button" class="menu_button st-vault-rag-danger-btn" title="Delete active note">Delete Note</button>
-                </div>
-                <textarea id="st_vault_rag_modal_note_content" class="text_pole st-vault-rag-modal-editor" aria-label="Markdown note content" placeholder="Select a note on the left, or click New Note to write a Markdown page..."></textarea>
-                <small id="st_vault_rag_modal_status" class="st-vault-rag-modal-status" role="status" aria-live="polite"></small>
-            </div>
-        </div>
-    `;
+    // Inline Confirmation & Unsaved Guard Bar (Shared Molecule)
+    const confirmBarRes = createConfirmBar(document, {
+        id: 'st_vault_rag_modal_confirm_bar',
+        messageId: 'st_vault_rag_modal_confirm_message',
+        actions: [
+            {
+                id: 'st_vault_rag_modal_confirm_yes_btn',
+                label: 'Confirm Delete',
+                variant: 'destructive',
+                size: 'sm',
+                className: 'st-vault-rag-danger-btn',
+                hidden: true,
+            },
+            {
+                id: 'st_vault_rag_modal_confirm_no_btn',
+                label: 'Cancel',
+                variant: 'secondary',
+                size: 'sm',
+                hidden: true,
+            },
+            {
+                id: 'st_vault_rag_modal_guard_save_btn',
+                label: 'Save & Continue',
+                variant: 'primary',
+                size: 'sm',
+                className: 'st-vault-rag-primary-btn',
+                hidden: true,
+            },
+            {
+                id: 'st_vault_rag_modal_guard_discard_btn',
+                label: 'Discard Changes',
+                variant: 'destructive',
+                size: 'sm',
+                className: 'st-vault-rag-danger-btn',
+                hidden: true,
+            },
+            {
+                id: 'st_vault_rag_modal_guard_cancel_btn',
+                label: 'Keep Editing',
+                variant: 'secondary',
+                size: 'sm',
+                hidden: true,
+            },
+        ],
+    });
+    if (confirmBarRes.root) modalEl.appendChild?.(confirmBarRes.root);
+    const confirmBar = confirmBarRes.root;
+    const confirmMsgEl = confirmBarRes.messageEl;
+    const confirmYesBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_confirm_yes_btn');
+    const confirmNoBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_confirm_no_btn');
+    const guardSaveBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_save_btn');
+    const guardDiscardBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_discard_btn');
+    const guardCancelBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_cancel_btn');
 
-    const modalEnabledCheckbox = modalEl.querySelector('#st_vault_rag_modal_enabled');
-    const vaultSelect = modalEl.querySelector('#st_vault_rag_modal_vault');
-    const createNameInput = modalEl.querySelector('#st_vault_rag_modal_create_name');
-    const createBtn = modalEl.querySelector('#st_vault_rag_modal_create_btn');
-    const deleteVaultBtn = modalEl.querySelector('#st_vault_rag_modal_delete_vault_btn');
+    // Master-Detail Workspace
+    const modalGrid = makeNode('div', { className: 'st-vault-rag-modal-grid' });
+    const leftPane = makeNode('div', { className: 'st-vault-rag-modal-pane' });
+    const filterInput = makeNode('input', {
+        id: 'st_vault_rag_modal_filter',
+        className: 'text_pole',
+        attrs: {
+            type: 'text',
+            placeholder: 'Filter notes by title or path...',
+            'aria-label': 'Filter notes by title or path',
+            autofocus: '',
+        },
+    });
+    const notesListEl = makeNode('div', {
+        id: 'st_vault_rag_modal_notes_list',
+        className: 'st-vault-rag-modal-notes-list',
+        attrs: { role: 'list' },
+    });
+    leftPane.appendChild?.(filterInput);
+    leftPane.appendChild?.(notesListEl);
 
-    const tiersSummaryEl = modalEl.querySelector('#st_vault_rag_modal_tiers_summary');
-    const targetBannerEl = modalEl.querySelector('#st_vault_rag_modal_target_banner');
-    const retrievalSummaryEl = modalEl.querySelector('#st_vault_rag_modal_retrieval_summary');
-    const togglePreviewBtn = modalEl.querySelector('#st_vault_rag_modal_toggle_preview_btn');
-    const lastPreviewBox = modalEl.querySelector('#st_vault_rag_modal_last_preview_box');
-    const lastPreviewEl = modalEl.querySelector('#st_vault_rag_modal_last_preview');
+    const rightPane = makeNode('div', { className: 'st-vault-rag-modal-pane' });
+    const editorPathBar = makeNode('div', { className: 'st-vault-rag-modal-bar st-vault-rag-editor-path-bar' });
+    const notePathInput = makeNode('input', {
+        id: 'st_vault_rag_modal_note_path',
+        className: 'text_pole flex1',
+        attrs: {
+            type: 'text',
+            placeholder: 'folder/note-name.md',
+            'aria-label': 'Note relative path',
+        },
+    });
+    const dirtyBadgeEl = createBadge(document, {
+        id: 'st_vault_rag_modal_dirty_badge',
+        text: 'Ready',
+        tone: 'neutral',
+        state: 'ready',
+        live: 'polite',
+        className: 'st-vault-rag-dirty-badge',
+    });
+    editorPathBar.appendChild?.(notePathInput);
+    if (dirtyBadgeEl) editorPathBar.appendChild?.(dirtyBadgeEl);
 
-    const modalImportMdInput = modalEl.querySelector('#st_vault_rag_modal_import_md');
-    const modalImportFolderInput = modalEl.querySelector('#st_vault_rag_modal_import_folder');
-    const modalImportLorebookInput = modalEl.querySelector('#st_vault_rag_modal_import_lorebook');
-    const modalImportActiveWiBtn = modalEl.querySelector('#st_vault_rag_modal_import_active_wi');
-    const modalCompileDocInput = modalEl.querySelector('#st_vault_rag_modal_compile_doc');
+    const editorActionsBar = makeNode('div', { className: 'st-vault-rag-modal-bar st-vault-rag-editor-actions' });
+    const newNoteBtn = createButton(document, {
+        id: 'st_vault_rag_modal_new_note_btn',
+        label: 'New Note',
+        icon: 'fa-file-circle-plus',
+        variant: 'secondary',
+        size: 'sm',
+    });
+    const saveNoteBtn = createButton(document, {
+        id: 'st_vault_rag_modal_save_note_btn',
+        label: 'Save Note',
+        icon: 'fa-floppy-disk',
+        variant: 'primary',
+        size: 'sm',
+        className: 'st-vault-rag-primary-btn',
+        title: 'Save note (Ctrl+S / Cmd+S)',
+    });
+    const deleteNoteBtn = createButton(document, {
+        id: 'st_vault_rag_modal_delete_note_btn',
+        label: 'Delete Note',
+        icon: 'fa-trash',
+        variant: 'destructive',
+        size: 'sm',
+        className: 'st-vault-rag-danger-btn',
+        title: 'Delete active note',
+    });
+    if (newNoteBtn) editorActionsBar.appendChild?.(newNoteBtn);
+    if (saveNoteBtn) editorActionsBar.appendChild?.(saveNoteBtn);
+    if (deleteNoteBtn) editorActionsBar.appendChild?.(deleteNoteBtn);
 
-    const confirmBar = modalEl.querySelector('#st_vault_rag_modal_confirm_bar');
-    const confirmMsgEl = modalEl.querySelector('#st_vault_rag_modal_confirm_message');
-    const confirmYesBtn = modalEl.querySelector('#st_vault_rag_modal_confirm_yes_btn');
-    const confirmNoBtn = modalEl.querySelector('#st_vault_rag_modal_confirm_no_btn');
-    const guardSaveBtn = modalEl.querySelector('#st_vault_rag_modal_guard_save_btn');
-    const guardDiscardBtn = modalEl.querySelector('#st_vault_rag_modal_guard_discard_btn');
-    const guardCancelBtn = modalEl.querySelector('#st_vault_rag_modal_guard_cancel_btn');
+    const noteContentEl = makeNode('textarea', {
+        id: 'st_vault_rag_modal_note_content',
+        className: 'text_pole st-vault-rag-modal-editor',
+        attrs: {
+            'aria-label': 'Markdown note content',
+            placeholder: 'Select a note on the left, or click New Note to write a Markdown page...',
+        },
+    });
+    const modalStatusEl = createStatusLine(document, {
+        id: 'st_vault_rag_modal_status',
+        className: 'st-vault-rag-modal-status',
+    });
 
-    const filterInput = modalEl.querySelector('#st_vault_rag_modal_filter');
-    const notesListEl = modalEl.querySelector('#st_vault_rag_modal_notes_list');
-    const notePathInput = modalEl.querySelector('#st_vault_rag_modal_note_path');
-    const dirtyBadgeEl = modalEl.querySelector('#st_vault_rag_modal_dirty_badge');
-    const noteContentEl = modalEl.querySelector('#st_vault_rag_modal_note_content');
-    const newNoteBtn = modalEl.querySelector('#st_vault_rag_modal_new_note_btn');
-    const saveNoteBtn = modalEl.querySelector('#st_vault_rag_modal_save_note_btn');
-    const deleteNoteBtn = modalEl.querySelector('#st_vault_rag_modal_delete_note_btn');
-    const modalStatusEl = modalEl.querySelector('#st_vault_rag_modal_status');
+    rightPane.appendChild?.(editorPathBar);
+    rightPane.appendChild?.(editorActionsBar);
+    rightPane.appendChild?.(noteContentEl);
+    if (modalStatusEl) rightPane.appendChild?.(modalStatusEl);
+
+    modalGrid.appendChild?.(leftPane);
+    modalGrid.appendChild?.(rightPane);
+    modalEl.appendChild?.(modalGrid);
 
     let currentVaultId = getTargetWriteVaultId(context);
     let currentNotes = [];
+    let modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+    const pinInFlightRelPaths = new Set();
     let baselinePath = '';
     let baselineContent = '';
     let loadedRelPath = '';
@@ -1484,18 +2345,54 @@ async function openVaultManagerModal() {
         if (!dirtyBadgeEl) return;
         let state = 'ready';
         let label = 'Ready';
+        let tone = 'neutral';
         if (isSaving) {
             state = 'saving';
             label = 'Saving...';
+            tone = 'accent';
         } else if (isEditorDirty()) {
             state = 'dirty';
             label = 'Unsaved changes';
+            tone = 'warn';
         } else if (loadedRelPath) {
             state = 'saved';
             label = 'Saved';
+            tone = 'ready';
         }
-        dirtyBadgeEl.dataset.state = state;
+        dirtyBadgeEl.setAttribute?.('data-state', state);
+        dirtyBadgeEl.setAttribute?.('data-tone', tone);
+        if (dirtyBadgeEl.dataset) {
+            dirtyBadgeEl.dataset.state = state;
+            dirtyBadgeEl.dataset.tone = tone;
+        }
         dirtyBadgeEl.textContent = label;
+    }
+
+    function syncModalCompileActiveNoteUi(readiness = evaluateCompilerReadiness()) {
+        if (!modalCompileActiveNoteBtn) return;
+        const hasSavedNote = Boolean(
+            loadedRelPath
+            && currentVaultId
+            && currentVaultId !== 'none'
+            && String(baselineContent ?? '').trim().length > 0,
+        );
+        const shouldDisable = !readiness.ready || isCompilerRunning || isBusy || !hasSavedNote;
+        if ('disabled' in modalCompileActiveNoteBtn) {
+            modalCompileActiveNoteBtn.disabled = shouldDisable;
+        }
+        modalCompileActiveNoteBtn.classList?.toggle?.('is-disabled', shouldDisable);
+        modalCompileActiveNoteBtn.classList?.toggle?.('st-vault-rag-btn-disabled', shouldDisable);
+        modalCompileActiveNoteBtn.setAttribute?.('aria-disabled', shouldDisable ? 'true' : 'false');
+        let nextTitle = `Split '${loadedRelPath}' into cross-linked Obsidian wiki pages and mute the original source note`;
+        if (!readiness.ready) {
+            nextTitle = readiness.message;
+        } else if (isCompilerRunning) {
+            nextTitle = 'AI Wiki Compiler is currently running...';
+        } else if (!hasSavedNote) {
+            nextTitle = 'Select an existing non-empty note on the left to split it into cross-linked Obsidian wiki pages';
+        }
+        modalCompileActiveNoteBtn.title = nextTitle;
+        modalCompileActiveNoteBtn.setAttribute?.('title', nextTitle);
     }
 
     function syncModalActionStates() {
@@ -1527,6 +2424,7 @@ async function openVaultManagerModal() {
         if (modalImportActiveWiBtn && 'disabled' in modalImportActiveWiBtn) {
             modalImportActiveWiBtn.disabled = isBusy;
         }
+        syncModalCompileActiveNoteUi();
     }
 
     function setModalBusy(nextBusy) {
@@ -1534,7 +2432,63 @@ async function openVaultManagerModal() {
         syncModalActionStates();
     }
 
-    function refreshModalContextBanner(ctx = getContext()) {
+    function computeNotesPinnedFallback(notes) {
+        let count = 0;
+        let tokens = 0;
+        for (const n of (Array.isArray(notes) ? notes : [])) {
+            const isActivePin = Boolean(n?.pinned) && !Boolean(n?.disabled) && n?.ragEnabled !== false;
+            if (!isActivePin) continue;
+            count += 1;
+            const est = Number(n?.tokenEstimate ?? n?.token_estimate ?? 0);
+            if (Number.isFinite(est) && est > 0) {
+                tokens += est;
+            }
+        }
+        return { pinnedNoteCount: count, pinnedTokenEstimate: tokens };
+    }
+
+    function updateModalPinnedSummaryFromResponse(data) {
+        if (typeof data?.pinnedNoteCount === 'number' || typeof data?.pinnedTokenEstimate === 'number') {
+            modalPinnedSummary = {
+                pinnedNoteCount: Math.max(0, Number(data?.pinnedNoteCount ?? 0) || 0),
+                pinnedTokenEstimate: Math.max(0, Number(data?.pinnedTokenEstimate ?? 0) || 0),
+            };
+        } else {
+            modalPinnedSummary = computeNotesPinnedFallback(currentNotes);
+        }
+        return syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
+    }
+
+    function syncNoteRowPinControl(pinEl, note, { busy = false } = {}) {
+        if (!pinEl) return;
+        const isDisabled = Boolean(note?.disabled);
+        const isRagOff = note?.ragEnabled === false;
+        const isMuted = isDisabled || isRagOff;
+        const isPinned = Boolean(note?.pinned);
+        const isYamlConstant = Boolean(note?.yamlConstant);
+        const effectiveDisabled = Boolean(busy) || isMuted;
+
+        pinEl.setAttribute?.('aria-pressed', isPinned ? 'true' : 'false');
+        pinEl.setAttribute?.('aria-disabled', effectiveDisabled ? 'true' : 'false');
+        if ('disabled' in pinEl) {
+            pinEl.disabled = effectiveDisabled;
+        }
+        pinEl.classList?.toggle?.('is-disabled', effectiveDisabled);
+        pinEl.classList?.toggle?.('st-vault-rag-btn-disabled', effectiveDisabled);
+        pinEl.classList?.toggle?.('is-pinned', isPinned && !isMuted);
+        pinEl.classList?.toggle?.('is-yaml-constant', isYamlConstant);
+
+        const nextTitle = getNotePinTooltip({
+            disabled: isDisabled,
+            ragEnabled: !isRagOff,
+            pinned: isPinned,
+            yamlConstant: isYamlConstant,
+        });
+        pinEl.title = nextTitle;
+        pinEl.setAttribute?.('title', nextTitle);
+    }
+
+    function refreshModalContextBanner(ctx = getStContext()) {
         if (tiersSummaryEl) {
             tiersSummaryEl.textContent = `Active chat tiers: ${formatTierChainText(ctx)}`;
         }
@@ -1542,7 +2496,10 @@ async function openVaultManagerModal() {
             const writeLabel = currentVaultId && currentVaultId !== 'none'
                 ? currentVaultId
                 : `${getTargetWriteVaultId(ctx)} (new)`;
-            targetBannerEl.textContent = `Importing into: ${writeLabel}`;
+            const bannerText = `Importing into: ${writeLabel}`;
+            targetBannerEl.textContent = bannerText;
+            targetBannerEl.title = bannerText;
+            targetBannerEl.setAttribute?.('title', bannerText);
         }
         if (retrievalSummaryEl) {
             retrievalSummaryEl.textContent = formatRetrievalSummary(lastQueryMeta);
@@ -1550,6 +2507,7 @@ async function openVaultManagerModal() {
         if (lastPreviewEl) {
             lastPreviewEl.value = lastQueryMeta.text || formatGatedPreviewValue(lastQueryMeta);
         }
+        syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, ctx);
     }
 
     function closeConfirmBar({ restoreFocus = false } = {}) {
@@ -1570,6 +2528,8 @@ async function openVaultManagerModal() {
         closeConfirmBar();
         pendingConfirmAction = { mode: type, returnFocusTo, onConfirm };
         if (confirmMsgEl) confirmMsgEl.textContent = message;
+        confirmBar?.setAttribute?.('data-tone', 'danger');
+        if (confirmBar?.dataset) confirmBar.dataset.tone = 'danger';
         setElementHidden(confirmYesBtn, false);
         setElementHidden(confirmNoBtn, false);
         setElementHidden(guardSaveBtn, true);
@@ -1586,6 +2546,8 @@ async function openVaultManagerModal() {
         if (confirmMsgEl) {
             confirmMsgEl.textContent = `You have unsaved changes in '${label}'.`;
         }
+        confirmBar?.setAttribute?.('data-tone', 'warn');
+        if (confirmBar?.dataset) confirmBar.dataset.tone = 'warn';
         if (guardSaveBtn) {
             guardSaveBtn.textContent = closeMode ? 'Save & Close' : 'Save & Continue';
         }
@@ -1611,31 +2573,38 @@ async function openVaultManagerModal() {
 
     if (modalEnabledCheckbox) {
         modalEnabledCheckbox.checked = Boolean(settings.enabled);
-        modalEnabledCheckbox.addEventListener('change', () => {
+        modalEnabledCheckbox.addEventListener?.('change', () => {
             const next = setMasterEnabled(Boolean(modalEnabledCheckbox.checked));
             setModalStatus(`RavenVault retrieval ${next ? 'enabled' : 'disabled'}.`, 'neutral');
         });
     }
 
     if (togglePreviewBtn && lastPreviewBox) {
-        togglePreviewBtn.addEventListener('click', () => {
+        togglePreviewBtn.addEventListener?.('click', () => {
             const isCurrentlyHidden = Boolean(lastPreviewBox.hidden);
             setElementHidden(lastPreviewBox, !isCurrentlyHidden);
-            togglePreviewBtn.setAttribute('aria-expanded', isCurrentlyHidden ? 'true' : 'false');
+            togglePreviewBtn.setAttribute?.('aria-expanded', isCurrentlyHidden ? 'true' : 'false');
             refreshModalContextBanner();
         });
     }
 
     function renderVaultSelectOptions(vaults, selected) {
         if (!vaultSelect) return;
-        vaultSelect.innerHTML = '';
+        clearElementChildren(vaultSelect);
+        if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+            vaultSelect.value = selected;
+            syncModalActionStates();
+            return;
+        }
         const baseList = Array.isArray(vaults) ? vaults.filter(Boolean) : [];
         if (baseList.length === 0 && (!selected || selected === 'none')) {
             const opt = document.createElement('option');
-            opt.value = 'none';
-            opt.textContent = '(No vaults)';
-            opt.selected = true;
-            vaultSelect.appendChild(opt);
+            if (opt) {
+                opt.value = 'none';
+                opt.textContent = '(No vaults)';
+                opt.selected = true;
+                vaultSelect.appendChild?.(opt);
+            }
             vaultSelect.value = 'none';
             syncModalActionStates();
             return;
@@ -1643,10 +2612,12 @@ async function openVaultManagerModal() {
         const list = [...new Set([...baseList, selected].filter(v => v && v !== 'none'))];
         for (const v of list) {
             const opt = document.createElement('option');
-            opt.value = v;
-            opt.textContent = v;
-            if (v === selected) opt.selected = true;
-            vaultSelect.appendChild(opt);
+            if (opt) {
+                opt.value = v;
+                opt.textContent = v;
+                if (v === selected) opt.selected = true;
+                vaultSelect.appendChild?.(opt);
+            }
         }
         vaultSelect.value = selected;
         syncModalActionStates();
@@ -1690,7 +2661,7 @@ async function openVaultManagerModal() {
         closeConfirmBar();
         if (notePathInput) {
             notePathInput.value = '';
-            notePathInput.focus();
+            notePathInput.focus?.();
         }
         if (noteContentEl) {
             noteContentEl.value = NEW_NOTE_TEMPLATE;
@@ -1740,6 +2711,9 @@ async function openVaultManagerModal() {
             loadedRelPath = savedRel;
             isSaving = false;
             syncDirtyBadge();
+            if (pendingConfirmAction?.mode === 'unsaved-guard') {
+                closeConfirmBar();
+            }
             notifyToast('success', `Saved '${savedRel}' in '${targetVaultId}'.`);
             await reloadModalAll(targetVaultId);
             setModalStatus(`Saved '${savedRel}'.`, 'success');
@@ -1757,7 +2731,7 @@ async function openVaultManagerModal() {
 
     function renderNotesList() {
         if (!notesListEl) return;
-        notesListEl.innerHTML = '';
+        clearElementChildren(notesListEl);
         const query = String(filterInput?.value ?? '').trim().toLowerCase();
         const filtered = query
             ? currentNotes.filter(n =>
@@ -1768,195 +2742,193 @@ async function openVaultManagerModal() {
             : currentNotes;
 
         if (currentNotes.length === 0) {
-            const emptyCard = document.createElement('div');
-            emptyCard.id = 'st_vault_rag_modal_empty_state';
-            emptyCard.className = 'st-vault-rag-empty-card';
-
-            const heading = document.createElement('div');
-            heading.className = 'st-vault-rag-empty-title';
-            heading.textContent = 'This vault has no notes yet';
-
-            const desc = document.createElement('p');
-            desc.className = 'st-vault-rag-empty-desc';
             const displayVault = currentVaultId && currentVaultId !== 'none'
                 ? currentVaultId
                 : getTargetWriteVaultId();
-            desc.textContent = `Create a Markdown note or import .md/.txt/.pdf/.docx files, an Obsidian folder, or a SillyTavern Lorebook into '${displayVault}'.`;
-
-            const ctaStack = document.createElement('div');
-            ctaStack.className = 'st-vault-rag-empty-actions';
-
-            const emptyNewBtn = document.createElement('button');
-            emptyNewBtn.id = 'st_vault_rag_modal_empty_new_note_btn';
-            emptyNewBtn.type = 'button';
-            emptyNewBtn.className = 'menu_button st-vault-rag-primary-btn';
-            emptyNewBtn.textContent = 'Create First Note';
-            emptyNewBtn.addEventListener('click', () => {
-                if (isEditorDirty()) {
-                    openUnsavedGuard({
-                        returnFocusTo: emptyNewBtn,
-                        onProceed: () => startNewNoteDraft(),
-                    });
-                    return;
-                }
-                startNewNoteDraft();
+            const emptyCard = createEmptyStateCard(document, {
+                id: 'st_vault_rag_modal_empty_state',
+                title: 'This vault has no notes yet',
+                description: `Create a Markdown note or import .md/.txt/.pdf/.docx files, an Obsidian folder, or a SillyTavern Lorebook into '${displayVault}'.`,
+                actions: [
+                    {
+                        id: 'st_vault_rag_modal_empty_new_note_btn',
+                        label: 'Create First Note',
+                        icon: 'fa-file-circle-plus',
+                        variant: 'primary',
+                        size: 'sm',
+                        className: 'st-vault-rag-primary-btn',
+                        onClick: () => {
+                            const btn = emptyCard.actionMap.get('st_vault_rag_modal_empty_new_note_btn');
+                            if (isEditorDirty()) {
+                                openUnsavedGuard({
+                                    returnFocusTo: btn,
+                                    onProceed: () => startNewNoteDraft(),
+                                });
+                                return;
+                            }
+                            startNewNoteDraft();
+                        },
+                    },
+                    {
+                        id: 'st_vault_rag_modal_empty_import_md_btn',
+                        label: 'Import Notes / .txt',
+                        icon: 'fa-file-import',
+                        variant: 'secondary',
+                        size: 'sm',
+                        onClick: () => modalImportMdInput?.click?.(),
+                    },
+                    {
+                        id: 'st_vault_rag_modal_empty_import_folder_btn',
+                        label: 'Import Obsidian Folder',
+                        icon: 'fa-folder-open',
+                        variant: 'secondary',
+                        size: 'sm',
+                        onClick: () => modalImportFolderInput?.click?.(),
+                    },
+                    {
+                        id: 'st_vault_rag_modal_empty_import_lorebook_btn',
+                        label: 'Import Lorebook .json',
+                        icon: 'fa-book',
+                        variant: 'secondary',
+                        size: 'sm',
+                        onClick: () => modalImportLorebookInput?.click?.(),
+                    },
+                ],
             });
-
-            const emptyNotesBtn = document.createElement('button');
-            emptyNotesBtn.id = 'st_vault_rag_modal_empty_import_md_btn';
-            emptyNotesBtn.type = 'button';
-            emptyNotesBtn.className = 'menu_button';
-            emptyNotesBtn.textContent = 'Import Notes / .txt';
-            emptyNotesBtn.addEventListener('click', () => {
-                modalImportMdInput?.click?.();
-            });
-
-            const emptyFolderBtn = document.createElement('button');
-            emptyFolderBtn.id = 'st_vault_rag_modal_empty_import_folder_btn';
-            emptyFolderBtn.type = 'button';
-            emptyFolderBtn.className = 'menu_button';
-            emptyFolderBtn.textContent = 'Import Obsidian Folder';
-            emptyFolderBtn.addEventListener('click', () => {
-                modalImportFolderInput?.click?.();
-            });
-
-            const emptyLorebookBtn = document.createElement('button');
-            emptyLorebookBtn.id = 'st_vault_rag_modal_empty_import_lorebook_btn';
-            emptyLorebookBtn.type = 'button';
-            emptyLorebookBtn.className = 'menu_button';
-            emptyLorebookBtn.textContent = 'Import Lorebook .json';
-            emptyLorebookBtn.addEventListener('click', () => {
-                modalImportLorebookInput?.click?.();
-            });
-
-            ctaStack.appendChild(emptyNewBtn);
-            ctaStack.appendChild(emptyNotesBtn);
-            ctaStack.appendChild(emptyFolderBtn);
-            ctaStack.appendChild(emptyLorebookBtn);
-
-            emptyCard.appendChild(heading);
-            emptyCard.appendChild(desc);
-            emptyCard.appendChild(ctaStack);
-            notesListEl.appendChild(emptyCard);
+            if (emptyCard.root) {
+                notesListEl.appendChild?.(emptyCard.root);
+            }
             return;
         }
 
         if (filtered.length === 0) {
-            const mismatchBox = document.createElement('div');
-            mismatchBox.className = 'st-vault-rag-filter-empty';
-
-            const emptyMsg = document.createElement('div');
-            emptyMsg.className = 'st-vault-rag-modal-status';
-            emptyMsg.textContent = 'No notes match the filter.';
-
-            const clearBtn = document.createElement('button');
-            clearBtn.id = 'st_vault_rag_modal_clear_filter_btn';
-            clearBtn.type = 'button';
-            clearBtn.className = 'menu_button st-vault-rag-mini-btn';
-            clearBtn.textContent = 'Clear filter';
-            clearBtn.addEventListener('click', () => {
-                if (filterInput) {
-                    filterInput.value = '';
-                    filterInput.focus();
-                }
-                renderNotesList();
+            const mismatchBox = makeNode('div', { className: 'st-vault-rag-filter-empty' });
+            const emptyMsg = createStatusLine(document, {
+                text: 'No notes match the filter.',
+                className: 'st-vault-rag-modal-status',
             });
-
-            mismatchBox.appendChild(emptyMsg);
-            mismatchBox.appendChild(clearBtn);
-            notesListEl.appendChild(mismatchBox);
+            const clearBtn = createButton(document, {
+                id: 'st_vault_rag_modal_clear_filter_btn',
+                label: 'Clear filter',
+                variant: 'outline',
+                size: 'xs',
+                className: 'st-vault-rag-mini-btn',
+                onClick: () => {
+                    if (filterInput) {
+                        filterInput.value = '';
+                        filterInput.focus?.();
+                    }
+                    renderNotesList();
+                },
+            });
+            if (emptyMsg) mismatchBox.appendChild?.(emptyMsg);
+            if (clearBtn) mismatchBox.appendChild?.(clearBtn);
+            notesListEl.appendChild?.(mismatchBox);
             return;
         }
 
         for (const note of filtered) {
             const relPath = String(note.rel_path ?? '');
             const isActive = Boolean(loadedRelPath && relPath === loadedRelPath);
-            const row = document.createElement('div');
-            row.className = `st-vault-rag-note-row${note.disabled ? ' is-disabled' : ''}${isActive ? ' is-active' : ''}`;
-            row.dataset.relPath = relPath;
-            row.setAttribute('role', 'listitem');
-
-            const toggle = document.createElement('input');
-            toggle.type = 'checkbox';
-            toggle.className = 'st-vault-rag-note-toggle';
-            toggle.dataset.relPath = relPath;
-            toggle.checked = !note.disabled;
-            toggle.setAttribute('aria-label', `Enable ${relPath} in retrieval`);
-            toggle.title = note.disabled ? 'Disabled in ST RAG (.meta.json)' : 'Enabled in ST RAG';
-            toggle.addEventListener('change', async () => {
-                const nextDisabled = !toggle.checked;
-                try {
-                    const resp = await fetch(`${PLUGIN_BASE}/notes/toggle`, {
-                        method: 'POST',
-                        headers: getRequestHeaders(),
-                        body: JSON.stringify({
-                            vaultId: currentVaultId,
-                            relPath,
-                            disabled: nextDisabled,
-                            ...getEmbedderPayload(getSettings()),
-                        }),
-                    });
-                    if (!resp.ok) {
-                        throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+            const rowRes = createNoteRow(document, {
+                note,
+                isActive,
+                onToggle: async (_ev, { relPath: targetRel, toggleEl, pinEl, root: rowRoot }) => {
+                    const nextDisabled = !toggleEl.checked;
+                    try {
+                        const resp = await fetch(`${PLUGIN_BASE}/notes/toggle`, {
+                            method: 'POST',
+                            headers: getRequestHeaders(),
+                            body: JSON.stringify({
+                                vaultId: currentVaultId,
+                                relPath: targetRel,
+                                disabled: nextDisabled,
+                                ...getEmbedderPayload(getSettings()),
+                            }),
+                        });
+                        if (!resp.ok) {
+                            throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+                        }
+                        const data = await resp.json();
+                        note.disabled = Boolean(data.disabled);
+                        rowRoot?.classList?.toggle?.('is-disabled', note.disabled);
+                        toggleEl.checked = !note.disabled;
+                        syncNoteRowPinControl(pinEl, note, { busy: pinInFlightRelPaths.has(targetRel) });
+                        updateModalPinnedSummaryFromResponse(data);
+                        setModalStatus(`${targetRel}: ${note.disabled ? 'disabled' : 'enabled'} for RAG.`, 'neutral');
+                        void refreshDrawerPinnedSummary();
+                    } catch (err) {
+                        toggleEl.checked = !nextDisabled;
+                        setModalStatus(`Toggle failed: ${err.message}`, 'error');
+                        notifyToast('error', `Toggle failed: ${err.message}`);
                     }
-                    const data = await resp.json();
-                    note.disabled = Boolean(data.disabled);
-                    row.classList.toggle('is-disabled', note.disabled);
-                    toggle.checked = !note.disabled;
-                    setModalStatus(`${relPath}: ${note.disabled ? 'disabled' : 'enabled'} for RAG.`, 'neutral');
-                } catch (err) {
-                    toggle.checked = !nextDisabled;
-                    setModalStatus(`Toggle failed: ${err.message}`, 'error');
-                    notifyToast('error', `Toggle failed: ${err.message}`);
-                }
+                },
+                onPin: async (_ev, { relPath: targetRel, pinEl }) => {
+                    if (!targetRel || pinInFlightRelPaths.has(targetRel)) return;
+                    if (note.disabled || note.ragEnabled === false) return;
+                    const nextPinned = !Boolean(note.pinned);
+                    pinInFlightRelPaths.add(targetRel);
+                    syncNoteRowPinControl(pinEl, note, { busy: true });
+                    try {
+                        const resp = await fetch(`${PLUGIN_BASE}/notes/pin`, {
+                            method: 'POST',
+                            headers: getRequestHeaders(),
+                            body: JSON.stringify({
+                                vaultId: currentVaultId,
+                                relPath: targetRel,
+                                pinned: nextPinned,
+                                ...getEmbedderPayload(getSettings()),
+                            }),
+                        });
+                        if (!resp.ok) {
+                            throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+                        }
+                        const data = await resp.json();
+                        note.pinned = Boolean(data?.pinned ?? nextPinned);
+                        if (typeof data?.yamlConstant === 'boolean') {
+                            note.yamlConstant = data.yamlConstant;
+                        }
+                        const notice = updateModalPinnedSummaryFromResponse(data);
+                        const maxContext = getLiveMaxContext(getStContext());
+                        const estTokens = Number(data?.pinnedTokenEstimate ?? modalPinnedSummary.pinnedTokenEstimate ?? 0) || 0;
+                        if (note.pinned && maxContext > 0 && (estTokens / maxContext) >= 0.80 && notice?.text) {
+                            notifyToast('warning', notice.text);
+                        }
+                        setModalStatus(
+                            `${targetRel}: ${note.pinned ? 'pinned as Always Active' : 'unpinned from Always Active'}.`,
+                            'neutral',
+                        );
+                        void refreshDrawerPinnedSummary();
+                    } catch (err) {
+                        setModalStatus(`Pin toggle failed: ${err.message}`, 'error');
+                        notifyToast('error', `Pin toggle failed: ${err.message}`);
+                    } finally {
+                        pinInFlightRelPaths.delete(targetRel);
+                        syncNoteRowPinControl(pinEl, note, { busy: false });
+                    }
+                },
+                onSelect: async (_ev, { relPath: targetRel, selectEl }) => {
+                    if (isEditorDirty()) {
+                        openUnsavedGuard({
+                            returnFocusTo: selectEl,
+                            onProceed: () => loadNoteIntoEditor(targetRel),
+                        });
+                        return;
+                    }
+                    await loadNoteIntoEditor(targetRel);
+                },
             });
-
-            const selectBtn = document.createElement('button');
-            selectBtn.type = 'button';
-            selectBtn.className = 'st-vault-rag-note-select';
-            selectBtn.dataset.relPath = relPath;
-            if (isActive) {
-                selectBtn.setAttribute('aria-current', 'true');
+            if (rowRes.root) {
+                notesListEl.appendChild?.(rowRes.root);
             }
-
-            const titleSpan = document.createElement('span');
-            titleSpan.className = 'st-vault-rag-note-title';
-            titleSpan.textContent = String(note.title || relPath);
-
-            const pathSpan = document.createElement('span');
-            pathSpan.className = 'st-vault-rag-note-path';
-            pathSpan.textContent = relPath;
-
-            selectBtn.appendChild(titleSpan);
-            selectBtn.appendChild(pathSpan);
-            selectBtn.addEventListener('click', async () => {
-                if (isEditorDirty()) {
-                    openUnsavedGuard({
-                        returnFocusTo: selectBtn,
-                        onProceed: () => loadNoteIntoEditor(relPath),
-                    });
-                    return;
-                }
-                await loadNoteIntoEditor(relPath);
-            });
-
-            row.appendChild(toggle);
-            row.appendChild(selectBtn);
-
-            if (note.ragEnabled === false) {
-                const badge = document.createElement('span');
-                badge.className = 'st-vault-rag-note-badge';
-                badge.textContent = 'YAML off';
-                row.appendChild(badge);
-            }
-
-            notesListEl.appendChild(row);
         }
     }
 
     async function loadModalNotes() {
         if (cachedVaultList.length === 0 || !currentVaultId || currentVaultId === 'none') {
             currentNotes = [];
+            modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+            syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
             renderNotesList();
             syncModalActionStates();
             setModalStatus(
@@ -1982,11 +2954,14 @@ async function openVaultManagerModal() {
             }
             const data = await resp.json();
             currentNotes = Array.isArray(data.notes) ? data.notes : [];
+            updateModalPinnedSummaryFromResponse(data);
             renderNotesList();
             syncModalActionStates();
             setModalStatus(`Loaded ${currentNotes.length} note(s) from '${currentVaultId}'.`, 'neutral');
         } catch (err) {
             currentNotes = [];
+            modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+            syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
             renderNotesList();
             syncModalActionStates();
             setModalStatus(`Failed to load notes: ${err.message}`, 'error');
@@ -1996,6 +2971,7 @@ async function openVaultManagerModal() {
     async function switchModalVault(nextVaultId) {
         closeConfirmBar();
         currentVaultId = String(nextVaultId || 'none');
+        modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
         if (vaultSelect) vaultSelect.value = currentVaultId;
         if (notePathInput) notePathInput.value = '';
         if (noteContentEl) noteContentEl.value = '';
@@ -2024,8 +3000,18 @@ async function openVaultManagerModal() {
     }
 
     activeModalRefreshBanner = ctx => refreshModalContextBanner(ctx);
+    activeModalCompilerRefs = {
+        sourceEl: modalCompilerSourceSelect,
+        customBoxEl: modalCompilerCustomBox,
+        urlEl: modalCompilerUrlInput,
+        testBtnEl: modalTestCompilerBtn,
+        statusEl: modalCompilerStatusEl,
+        compileLabelEl: modalCompileDocLabel,
+        compileInputEl: modalCompileDocInput,
+        syncActiveNoteBtn: syncModalCompileActiveNoteUi,
+    };
 
-    vaultSelect?.addEventListener('change', async () => {
+    vaultSelect?.addEventListener?.('change', async () => {
         const nextVault = String(vaultSelect.value || 'default');
         if (nextVault === currentVaultId) return;
         if (isEditorDirty()) {
@@ -2039,11 +3025,11 @@ async function openVaultManagerModal() {
         await switchModalVault(nextVault);
     });
 
-    filterInput?.addEventListener('input', () => {
+    filterInput?.addEventListener?.('input', () => {
         renderNotesList();
     });
 
-    notePathInput?.addEventListener('input', () => {
+    notePathInput?.addEventListener?.('input', () => {
         if (pendingConfirmAction?.mode === 'delete-note' || pendingConfirmAction?.mode === 'delete-vault') {
             closeConfirmBar();
         }
@@ -2051,11 +3037,11 @@ async function openVaultManagerModal() {
         syncModalActionStates();
     });
 
-    noteContentEl?.addEventListener('input', () => {
+    noteContentEl?.addEventListener?.('input', () => {
         syncDirtyBadge();
     });
 
-    noteContentEl?.addEventListener('keydown', async (ev) => {
+    const handleSaveShortcutKeydown = async (ev) => {
         if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && String(ev.key || '').toLowerCase() === 's') {
             ev.preventDefault();
             ev.stopPropagation();
@@ -2063,7 +3049,9 @@ async function openVaultManagerModal() {
                 await saveActiveModalNote();
             }
         }
-    });
+    };
+    notePathInput?.addEventListener?.('keydown', handleSaveShortcutKeydown);
+    noteContentEl?.addEventListener?.('keydown', handleSaveShortcutKeydown);
 
     async function handleCreateVault() {
         const newVaultId = String(createNameInput?.value ?? '').trim();
@@ -2112,15 +3100,15 @@ async function openVaultManagerModal() {
         }, createBtn);
     }
 
-    createBtn?.addEventListener('click', handleCreateVault);
-    createNameInput?.addEventListener('keydown', (ev) => {
+    createBtn?.addEventListener?.('click', handleCreateVault);
+    createNameInput?.addEventListener?.('keydown', (ev) => {
         if (ev.key === 'Enter') {
             ev.preventDefault();
             void handleCreateVault();
         }
     });
 
-    deleteVaultBtn?.addEventListener('click', () => {
+    deleteVaultBtn?.addEventListener?.('click', () => {
         const target = String(vaultSelect?.value || currentVaultId || '').trim();
         if (!target || target === 'none' || !cachedVaultList.includes(target)) return;
         openDeleteConfirm({
@@ -2193,7 +3181,7 @@ async function openVaultManagerModal() {
         });
     });
 
-    newNoteBtn?.addEventListener('click', () => {
+    newNoteBtn?.addEventListener?.('click', () => {
         if (isEditorDirty()) {
             openUnsavedGuard({
                 returnFocusTo: newNoteBtn,
@@ -2204,11 +3192,11 @@ async function openVaultManagerModal() {
         startNewNoteDraft();
     });
 
-    saveNoteBtn?.addEventListener('click', async () => {
+    saveNoteBtn?.addEventListener?.('click', async () => {
         await saveActiveModalNote();
     });
 
-    deleteNoteBtn?.addEventListener('click', () => {
+    deleteNoteBtn?.addEventListener?.('click', () => {
         const targetVaultId = currentVaultId;
         const targetRelPath = String(notePathInput?.value ?? '').trim();
         if (!targetRelPath) {
@@ -2260,11 +3248,11 @@ async function openVaultManagerModal() {
         });
     });
 
-    confirmNoBtn?.addEventListener('click', () => {
+    confirmNoBtn?.addEventListener?.('click', () => {
         closeConfirmBar({ restoreFocus: true });
     });
 
-    confirmYesBtn?.addEventListener('click', async () => {
+    confirmYesBtn?.addEventListener?.('click', async () => {
         const action = pendingConfirmAction;
         closeConfirmBar();
         if (typeof action?.onConfirm === 'function') {
@@ -2272,11 +3260,11 @@ async function openVaultManagerModal() {
         }
     });
 
-    guardCancelBtn?.addEventListener('click', () => {
+    guardCancelBtn?.addEventListener?.('click', () => {
         closeConfirmBar({ restoreFocus: true });
     });
 
-    guardDiscardBtn?.addEventListener('click', async () => {
+    guardDiscardBtn?.addEventListener?.('click', async () => {
         const action = pendingConfirmAction;
         baselinePath = String(notePathInput?.value ?? '');
         baselineContent = String(noteContentEl?.value ?? '');
@@ -2287,7 +3275,7 @@ async function openVaultManagerModal() {
         }
     });
 
-    guardSaveBtn?.addEventListener('click', async () => {
+    guardSaveBtn?.addEventListener?.('click', async () => {
         const action = pendingConfirmAction;
         closeConfirmBar();
         const saved = await saveActiveModalNote();
@@ -2309,7 +3297,7 @@ async function openVaultManagerModal() {
         },
     };
 
-    modalImportMdInput?.addEventListener('change', async (ev) => {
+    modalImportMdInput?.addEventListener?.('change', async (ev) => {
         setModalBusy(true);
         try {
             await importMarkdownFiles(ev.target.files, {
@@ -2327,7 +3315,7 @@ async function openVaultManagerModal() {
         }
     });
 
-    modalImportFolderInput?.addEventListener('change', async (ev) => {
+    modalImportFolderInput?.addEventListener?.('change', async (ev) => {
         setModalBusy(true);
         try {
             await importObsidianFolderFiles(ev.target.files, {
@@ -2345,7 +3333,7 @@ async function openVaultManagerModal() {
         }
     });
 
-    modalImportLorebookInput?.addEventListener('change', async (ev) => {
+    modalImportLorebookInput?.addEventListener?.('change', async (ev) => {
         setModalBusy(true);
         try {
             await importLorebookFiles(ev.target.files, {
@@ -2363,7 +3351,7 @@ async function openVaultManagerModal() {
         }
     });
 
-    modalImportActiveWiBtn?.addEventListener('click', async () => {
+    modalImportActiveWiBtn?.addEventListener?.('click', async () => {
         setModalBusy(true);
         try {
             await importActiveBoundWorldInfo({
@@ -2380,7 +3368,153 @@ async function openVaultManagerModal() {
         }
     });
 
-    modalCompileDocInput?.addEventListener('change', async (ev) => {
+    const blockModalDisabledCompileClick = (ev) => {
+        if (!evaluateCompilerReadiness().ready || isCompilerRunning || modalCompileDocInput?.disabled) {
+            ev.preventDefault();
+            ev.stopPropagation();
+        }
+    };
+
+    modalCompilerSourceSelect?.addEventListener?.('change', () => {
+        const liveSettings = getSettings();
+        const rawSource = String(modalCompilerSourceSelect.value ?? '').trim().toLowerCase();
+        liveSettings.compilerSource = ALLOWED_COMPILER_SOURCES.has(rawSource)
+            ? rawSource
+            : DEFAULT_SETTINGS.compilerSource;
+        saveSettingsDebounced();
+        refreshCompilerUi();
+    });
+
+    modalCompilerUrlInput?.addEventListener?.('input', () => {
+        compilerTestedUrl = '';
+        compilerTestedModelCount = null;
+        const liveSettings = getSettings();
+        liveSettings.compilerApiUrl = String(modalCompilerUrlInput.value ?? '').trim();
+        saveSettingsDebounced();
+        refreshCompilerUi();
+    });
+
+    modalTestCompilerBtn?.addEventListener?.('click', async () => {
+        await testCustomCompilerEndpoint({
+            urlEl: modalCompilerUrlInput,
+            setStatus: modalImportHooks.setStatus,
+        });
+    });
+
+    modalCompileDocLabel?.addEventListener?.('click', blockModalDisabledCompileClick);
+    modalCompileDocInput?.addEventListener?.('click', blockModalDisabledCompileClick);
+
+    modalCompileActiveNoteBtn?.addEventListener?.('click', () => {
+        if (
+            !evaluateCompilerReadiness().ready
+            || isCompilerRunning
+            || isBusy
+            || !loadedRelPath
+            || !String(baselineContent ?? '').trim()
+        ) {
+            return;
+        }
+        void guardUnsavedIfNeeded('split note', async () => {
+            const sourceRelPath = loadedRelPath;
+            const rawText = String(baselineContent ?? '');
+            if (!sourceRelPath || !rawText.trim()) return;
+            const targetVaultId = modalImportHooks.vaultId;
+            const liveSettings = getSettings();
+            const activeSource = liveSettings.compilerSource;
+            const activeApiUrl = liveSettings.compilerApiUrl;
+            const sourceFileName = sourceRelPath.split('/').pop() || sourceRelPath;
+            const reportCompilerProgress = (msg, state = 'neutral') => {
+                setModalStatus(msg, state);
+                setCompilerStatusAll(msg, state);
+            };
+
+            isCompilerRunning = true;
+            setModalBusy(true);
+            refreshCompilerUi({ preserveStatus: true });
+            try {
+                const startMsg = `Splitting '${sourceRelPath}' into Obsidian Wiki pages...`;
+                reportCompilerProgress(startMsg, 'neutral');
+                notifyToast('info', startMsg);
+
+                const data = await runSingleDocumentCompilation({
+                    sourceName: sourceFileName,
+                    rawText,
+                    targetVaultId,
+                    settings: liveSettings,
+                    activeSource,
+                    activeApiUrl,
+                    reportCompilerProgress,
+                });
+
+                const generatedPaths = new Set(
+                    (Array.isArray(data?.compiled?.files) ? data.compiled.files : [])
+                        .map(f => String(f?.relPath ?? '').trim())
+                        .filter(Boolean),
+                );
+                if (data?.compiled?.indexRelPath) {
+                    generatedPaths.add(String(data.compiled.indexRelPath).trim());
+                }
+
+                let mutedOriginal = false;
+                if (!generatedPaths.has(sourceRelPath)) {
+                    const existingNote = currentNotes.find(n => n.rel_path === sourceRelPath);
+                    if (existingNote?.pinned) {
+                        await fetch(`${PLUGIN_BASE}/notes/pin`, {
+                            method: 'POST',
+                            headers: getRequestHeaders(),
+                            body: JSON.stringify({
+                                vaultId: targetVaultId,
+                                relPath: sourceRelPath,
+                                pinned: false,
+                                ...getEmbedderPayload(liveSettings),
+                            }),
+                        }).catch(() => {});
+                    }
+                    const muteResp = await fetch(`${PLUGIN_BASE}/notes/toggle`, {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({
+                            vaultId: targetVaultId,
+                            relPath: sourceRelPath,
+                            disabled: true,
+                            ...getEmbedderPayload(liveSettings),
+                        }),
+                    });
+                    mutedOriginal = Boolean(muteResp?.ok);
+                }
+
+                await reloadModalAll(targetVaultId);
+                void refreshDrawerPinnedSummary();
+                const firstSplitRel = String(data?.compiled?.files?.[0]?.relPath ?? '').trim();
+                if (firstSplitRel && currentNotes.some(n => n.rel_path === firstSplitRel)) {
+                    await loadNoteIntoEditor(firstSplitRel);
+                }
+
+                const entityCount = Number(data?.compiled?.entityCount ?? 0);
+                const doneMsg = mutedOriginal
+                    ? `Split '${sourceRelPath}' into ${entityCount} wiki page(s) in '${targetVaultId}' and muted the original note!`
+                    : `Split '${sourceRelPath}' into ${entityCount} wiki page(s) in '${targetVaultId}'!`;
+                reportCompilerProgress(doneMsg, 'success');
+                notifyToast('success', doneMsg);
+            } catch (err) {
+                console.error('[RavenVault] Split open note failed:', err);
+                const failMsg = `Compile failed: ${err.message}`;
+                setModalStatus(failMsg, 'error');
+                setCompilerStatusAll(failMsg, 'error');
+                notifyToast('error', failMsg);
+            } finally {
+                isCompilerRunning = false;
+                setModalBusy(false);
+                refreshCompilerUi({ preserveStatus: true });
+            }
+        }, modalCompileActiveNoteBtn);
+    });
+
+    modalCompileDocInput?.addEventListener?.('change', async (ev) => {
+        if (!evaluateCompilerReadiness().ready || isCompilerRunning) {
+            ev.target.value = '';
+            return;
+        }
         setModalBusy(true);
         try {
             await compileDocumentFiles(ev.target.files, {
@@ -2390,17 +3524,21 @@ async function openVaultManagerModal() {
             });
         } catch (err) {
             console.error('[RavenVault] Modal compile failed:', err);
-            setModalStatus(`Compile failed: ${err.message}`, 'error');
-            notifyToast('error', `Compile failed: ${err.message}`);
+            const failMsg = `Compile failed: ${err.message}`;
+            setModalStatus(failMsg, 'error');
+            setCompilerStatusAll(failMsg, 'error');
+            notifyToast('error', failMsg);
         } finally {
             ev.target.value = '';
             setModalBusy(false);
+            refreshCompilerUi({ preserveStatus: true });
         }
     });
 
     syncDirtyBadge();
     syncModalActionStates();
     refreshModalContextBanner(context);
+    refreshCompilerUi();
 
     const popupOptions = {
         wide: true,
@@ -2412,6 +3550,7 @@ async function openVaultManagerModal() {
         defaultResult: null,
         onOpen: () => {
             void reloadModalAll(currentVaultId);
+            refreshCompilerUi();
         },
         onClosing: (popupArg) => {
             if (popupArg) {
@@ -2436,6 +3575,7 @@ async function openVaultManagerModal() {
         },
         onClose: () => {
             activeModalRefreshBanner = null;
+            activeModalCompilerRefs = null;
         },
     };
 
@@ -2449,6 +3589,7 @@ async function openVaultManagerModal() {
         }
     } finally {
         activeModalRefreshBanner = null;
+        activeModalCompilerRefs = null;
     }
 }
 
@@ -2465,33 +3606,41 @@ export function resolveExtensionTemplateDir(metaUrl = import.meta.url) {
     return 'third-party/st-vault-rag';
 }
 
-function syncMasterEnabledUi(enabled = Boolean(getSettings().enabled)) {
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+function syncMasterEnabledUi(enabled = Boolean(extension_settings?.[EXTENSION_NAME]?.enabled)) {
     const isEnabled = Boolean(enabled);
 
-    const drawerCheckbox = document.getElementById('st_vault_rag_enabled');
+    const drawerCheckbox = getById('st_vault_rag_enabled');
     if (drawerCheckbox) {
         drawerCheckbox.checked = isEnabled;
     }
 
-    const modalCheckbox = document.getElementById('st_vault_rag_modal_enabled');
+    const modalCheckbox = getById('st_vault_rag_modal_enabled');
     if (modalCheckbox) {
         modalCheckbox.checked = isEnabled;
     }
 
-    const wandBadge = document.getElementById('st_vault_rag_wand_badge');
+    if (extension_settings?.[EXTENSION_NAME]) {
+        refreshTargetIndicators(getContext());
+    }
+
+    const wandBadge = getById('st_vault_rag_wand_badge');
     if (wandBadge) {
         if (!serverPluginAvailable) {
             wandBadge.textContent = 'SETUP';
             wandBadge.classList?.toggle?.('is-enabled', false);
             wandBadge.classList?.toggle?.('is-setup', true);
+            wandBadge.setAttribute?.('data-tone', 'warn');
+            if (wandBadge.dataset) wandBadge.dataset.tone = 'warn';
             wandBadge.setAttribute?.('aria-pressed', 'false');
             wandBadge.title = 'Server Plugin setup needed (click for quick walkthrough)';
             return;
         }
+        const tone = isEnabled ? 'ready' : 'neutral';
         wandBadge.textContent = isEnabled ? 'ON' : 'OFF';
         wandBadge.classList?.toggle?.('is-setup', false);
         wandBadge.classList?.toggle?.('is-enabled', isEnabled);
+        wandBadge.setAttribute?.('data-tone', tone);
+        if (wandBadge.dataset) wandBadge.dataset.tone = tone;
         wandBadge.setAttribute?.('aria-pressed', isEnabled ? 'true' : 'false');
         wandBadge.title = isEnabled
             ? 'RavenVault is ON (click to disable)'
@@ -2515,25 +3664,20 @@ function setMasterEnabled(nextEnabled, { toast = false } = {}) {
 }
 
 function unmountWandMenuButton() {
-    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
-    const existing = document.getElementById('st_vault_rag_wand_container');
+    const existing = getById('st_vault_rag_wand_container');
     if (typeof existing?.remove === 'function') {
         existing.remove();
     }
 }
 
 function mountWandMenuButton() {
-    if (
-        typeof document === 'undefined'
-        || typeof document.getElementById !== 'function'
-        || typeof document.createElement !== 'function'
-    ) {
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
         return;
     }
     unmountWandMenuButton();
 
-    const dataBankContainer = document.getElementById('data_bank_wand_container');
-    const extensionsMenu = document.getElementById('extensionsMenu');
+    const dataBankContainer = getById('data_bank_wand_container');
+    const extensionsMenu = getById('extensionsMenu');
     if (!dataBankContainer && !extensionsMenu) return;
 
     const container = document.createElement('div');
@@ -2602,7 +3746,20 @@ export async function onDisable() {
 export async function onClean() {
     clearPromptAndUi({ clearUi: true });
     delete extension_settings[EXTENSION_NAME];
+    prevActiveOverridesCount = 0;
+    hasSyncedInitialOverrides = false;
+    pinnedSummaryRequestSeq += 1;
+    cachedDrawerPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
+    syncPinnedContextNoticeEl(
+        getById('st_vault_rag_pinned_context_notice'),
+        cachedDrawerPinnedSummary,
+        getStContext(),
+    );
     syncMasterEnabledUi(false);
+    const targetEl = getById('st_vault_rag_target_indicator');
+    if (targetEl) {
+        targetEl.textContent = 'Paused';
+    }
     const context = getContext();
     if (context?.chatMetadata && 'st_vault_rag_vault' in context.chatMetadata) {
         delete context.chatMetadata.st_vault_rag_vault;
@@ -2613,6 +3770,120 @@ export async function onClean() {
     saveSettingsDebounced();
 }
 
+function hydrateDrawerSharedSections() {
+    if (!hasFullDom()) {
+        return { walkthroughHydrated: false };
+    }
+    let walkthroughHydrated = false;
+
+    const existingWalkthrough = getById('st_vault_rag_setup_walkthrough');
+    if (existingWalkthrough && typeof existingWalkthrough.replaceWith === 'function') {
+        const walkthroughView = createWalkthroughView(document, {
+            mode: 'drawer',
+            onCopy: (snippet, btn) => {
+                void copyTextToClipboard(snippet, btn);
+            },
+        });
+        if (walkthroughView.root) {
+            existingWalkthrough.replaceWith(walkthroughView.root);
+            walkthroughHydrated = true;
+        }
+    }
+
+    const existingOnboarding = getById('st_vault_rag_empty_onboarding');
+    if (existingOnboarding && typeof existingOnboarding.replaceWith === 'function') {
+        const onboardingCard = createOnboardingCard(document, {
+            id: 'st_vault_rag_empty_onboarding',
+            title: 'Your RavenVault is ready \u2014 add your first lore',
+            description: 'Import existing Markdown notes, an Obsidian folder, or a SillyTavern Lorebook (0 LLM calls), or open Vault Manager to create a blank vault.',
+            actions: [
+                {
+                    id: 'st_vault_rag_onboarding_import_md_btn',
+                    label: 'Import Notes & Docs',
+                    icon: 'fa-file-import',
+                    variant: 'primary',
+                    size: 'sm',
+                    title: 'Import one or more .md, .txt, .pdf, .docx, or .epub files into your vault (0 LLM calls)',
+                    onClick: () => getById('st_vault_rag_import_md')?.click?.(),
+                },
+                {
+                    id: 'st_vault_rag_onboarding_import_folder_btn',
+                    label: 'Import Obsidian Folder',
+                    icon: 'fa-folder-open',
+                    variant: 'secondary',
+                    size: 'sm',
+                    title: 'Import an Obsidian or world lore folder (.md and .txt) while preserving subfolders',
+                    onClick: () => getById('st_vault_rag_import_folder')?.click?.(),
+                },
+                {
+                    id: 'st_vault_rag_onboarding_import_lorebook_btn',
+                    label: 'Import Lorebook .json',
+                    icon: 'fa-book',
+                    variant: 'secondary',
+                    size: 'sm',
+                    title: 'Convert one or more SillyTavern Lorebook .json files into cross-linked Markdown notes (0 LLM calls)',
+                    onClick: () => getById('st_vault_rag_import_lorebook')?.click?.(),
+                },
+                {
+                    id: 'st_vault_rag_onboarding_import_active_wi_btn',
+                    label: 'Import Character World Info',
+                    icon: 'fa-book-atlas',
+                    variant: 'secondary',
+                    size: 'sm',
+                    title: "Import Active Character's Bound World Info or Character Book",
+                    onClick: () => getById('st_vault_rag_import_active_wi')?.click?.(),
+                },
+                {
+                    id: 'st_vault_rag_onboarding_manage_btn',
+                    label: 'Open Vault Manager / Create Blank Vault',
+                    icon: 'fa-folder-tree',
+                    variant: 'outline',
+                    size: 'sm',
+                    title: 'Open RavenVault Manager to create a blank vault or write your first Markdown note',
+                    onClick: () => getById('st_vault_rag_manage_btn')?.click?.(),
+                },
+            ],
+        });
+        if (onboardingCard.root) {
+            setElementHidden(onboardingCard.root, !computeIsNullLibrary(), '');
+            existingOnboarding.replaceWith(onboardingCard.root);
+        }
+    }
+
+    const existingPreview = getById('st_vault_rag_last_preview');
+    if (existingPreview && typeof existingPreview.replaceWith === 'function') {
+        const previewView = createRetrievalPreview(document, {
+            id: 'st_vault_rag_last_preview',
+            rows: 3,
+        });
+        if (previewView.root) {
+            existingPreview.replaceWith(previewView.root);
+        }
+    }
+
+    const importSlotEl = getById('st_vault_rag_drawer_import_slot');
+    if (importSlotEl && typeof importSlotEl.replaceChildren === 'function') {
+        const importToolbar = createImportToolbar(document, { layout: 'grid' });
+        if (importToolbar.root) {
+            importSlotEl.replaceChildren(importToolbar.root);
+        }
+    }
+
+    const existingCompilerCard = getById('st_vault_rag_compiler_card');
+    if (existingCompilerCard && typeof existingCompilerCard.replaceWith === 'function') {
+        const compilerSection = createCompilerSection(document, {
+            layout: 'card',
+            showTitle: false,
+            defaultApiUrl: DEFAULT_SETTINGS.compilerApiUrl,
+        });
+        if (compilerSection.root) {
+            existingCompilerCard.replaceWith(compilerSection.root);
+        }
+    }
+
+    return { walkthroughHydrated };
+}
+
 export async function init() {
     if (initialized) return;
     initialized = true;
@@ -2621,6 +3892,7 @@ export async function init() {
     try {
         const html = await renderExtensionTemplateAsync(resolveExtensionTemplateDir(), 'settings');
         $('#extensions_settings2').append(html);
+        const { walkthroughHydrated } = hydrateDrawerSharedSections();
         mountWandMenuButton();
 
         $('#st_vault_rag_enabled').prop('checked', Boolean(settings.enabled)).on('input', function () {
@@ -2632,7 +3904,7 @@ export async function init() {
             settings.globalVaultId = val;
             settings.vaultId = val;
             saveSettingsDebounced();
-            refreshTargetIndicators(getContext());
+            refreshScopeControls(getContext());
         });
 
         $('#st_vault_rag_scope_vault_id').on('change', function () {
@@ -2656,7 +3928,7 @@ export async function init() {
                 }
                 saveSettingsDebounced();
             }
-            refreshTargetIndicators(context);
+            refreshScopeControls(context);
         });
 
         $('#st_vault_rag_chat_vault_id').on('change', async function () {
@@ -2710,7 +3982,7 @@ export async function init() {
         });
 
         $('#st_vault_rag_test_embedder_btn').on('click', async () => {
-            const statusEl = document.getElementById('st_vault_rag_status_line');
+            const statusEl = getById('st_vault_rag_status_line');
             const payload = getEmbedderPayload(getSettings());
             setStatusElementState(statusEl, `Testing embedder (${payload.embedderMode})...`, 'neutral');
             try {
@@ -2793,14 +4065,44 @@ export async function init() {
             saveSettingsDebounced();
         });
 
-        $('#st_vault_rag_compiler_api_url').val(settings.compilerApiUrl).on('input', function () {
-            const rawUrl = String($(this).val() ?? '').trim();
-            settings.compilerApiUrl = rawUrl || DEFAULT_SETTINGS.compilerApiUrl;
+        $('#st_vault_rag_template_grounding_btn').on('click', () => {
+            settings.promptTemplate = SCENE_GROUNDING_PROMPT_TEMPLATE;
+            $('#st_vault_rag_template').val(settings.promptTemplate);
             saveSettingsDebounced();
+            notifyToast('info', 'Applied Scene-Grounding Lore Wrapper preset.');
+        });
+
+        $('#st_vault_rag_template_minimal_btn').on('click', () => {
+            settings.promptTemplate = '{{text}}';
+            $('#st_vault_rag_template').val(settings.promptTemplate);
+            saveSettingsDebounced();
+            notifyToast('info', 'Reset Lore Wrapper to minimal {{text}}.');
+        });
+
+        $('#st_vault_rag_compiler_source').val(settings.compilerSource).on('change', function () {
+            const rawSource = String($(this).val() ?? '').trim().toLowerCase();
+            settings.compilerSource = ALLOWED_COMPILER_SOURCES.has(rawSource)
+                ? rawSource
+                : DEFAULT_SETTINGS.compilerSource;
+            saveSettingsDebounced();
+            refreshCompilerUi();
+        });
+
+        $('#st_vault_rag_compiler_api_url').val(settings.compilerApiUrl).on('input', function () {
+            compilerTestedUrl = '';
+            compilerTestedModelCount = null;
+            settings.compilerApiUrl = String($(this).val() ?? '').trim();
+            saveSettingsDebounced();
+            refreshCompilerUi();
+        });
+
+        $('#st_vault_rag_test_compiler_btn').on('click', async () => {
+            const urlEl = getById('st_vault_rag_compiler_api_url');
+            await testCustomCompilerEndpoint({ urlEl });
         });
 
         $('#st_vault_rag_sync_btn').on('click', async () => {
-            const statusEl = document.getElementById('st_vault_rag_status_line');
+            const statusEl = getById('st_vault_rag_status_line');
             const targetVaultId = getTargetWriteVaultId();
             try {
                 const resp = await fetch(`${PLUGIN_BASE}/sync`, {
@@ -2875,33 +4177,88 @@ export async function init() {
             }
         });
 
+        const blockDrawerDisabledCompileClick = (ev) => {
+            const inputEl = getById('st_vault_rag_compile_doc');
+            if (!evaluateCompilerReadiness().ready || isCompilerRunning || inputEl?.disabled) {
+                ev.preventDefault();
+                ev.stopPropagation();
+            }
+        };
+
+        $('#st_vault_rag_compile_doc_label').on('click', blockDrawerDisabledCompileClick);
+        $('#st_vault_rag_compile_doc').on('click', blockDrawerDisabledCompileClick);
+
         $('#st_vault_rag_compile_doc').on('change', async function (ev) {
+            if (!evaluateCompilerReadiness().ready || isCompilerRunning) {
+                ev.target.value = '';
+                return;
+            }
             try {
                 await compileDocumentFiles(ev.target.files);
             } catch (err) {
                 console.error('[RavenVault] Compile failed:', err);
-                defaultDrawerSetStatus(`Compile failed: ${err.message}`, 'error');
-                notifyToast('error', `Compile failed: ${err.message}`);
+                const failMsg = `Compile failed: ${err.message}`;
+                defaultDrawerSetStatus(failMsg, 'error');
+                setCompilerStatusAll(failMsg, 'error');
+                notifyToast('error', failMsg);
             } finally {
                 ev.target.value = '';
+                refreshCompilerUi({ preserveStatus: true });
             }
         });
 
         if (typeof eventSource?.on === 'function' && event_types?.CHAT_CHANGED) {
             eventSource.on(event_types.CHAT_CHANGED, () => {
                 clearPromptAndUi({ clearUi: true });
-                refreshScopeControls();
+                refreshScopeControls(getContext(), { forceSyncOverridesOpen: true });
+                if (typeof activeModalRefreshBanner === 'function') {
+                    activeModalRefreshBanner(getStContext());
+                }
             });
         }
 
-        const walkthroughRoot = document.getElementById('st_vault_rag_setup_walkthrough');
-        bindWalkthroughCopyButtons(walkthroughRoot);
+        if (typeof eventSource?.on === 'function' && event_types?.SETTINGS_UPDATED) {
+            eventSource.on(event_types.SETTINGS_UPDATED, () => {
+                const ctx = getStContext();
+                syncPinnedContextNoticeEl(
+                    getById('st_vault_rag_pinned_context_notice'),
+                    cachedDrawerPinnedSummary,
+                    ctx,
+                );
+                if (typeof activeModalRefreshBanner === 'function') {
+                    activeModalRefreshBanner(ctx);
+                }
+            });
+        }
+
+        if (typeof eventSource?.on === 'function' && event_types?.ONLINE_STATUS_CHANGED) {
+            eventSource.on(event_types.ONLINE_STATUS_CHANGED, status => {
+                lastSeenCtxOnlineStatus = getStContext()?.onlineStatus;
+                observedOnlineStatus = typeof status === 'string' ? status : '';
+                refreshCompilerUi();
+            });
+        }
+
+        if (typeof document !== 'undefined') {
+            document.querySelector?.('.st-vault-rag-settings .inline-drawer-toggle')?.addEventListener?.('click', () => {
+                refreshCompilerUi();
+            });
+        }
+
+        refreshCompilerUi();
+        syncDrawerPreviewSummary();
+
+        if (!walkthroughHydrated) {
+            const walkthroughRoot = getById('st_vault_rag_setup_walkthrough');
+            bindWalkthroughCopyButtons(walkthroughRoot);
+        }
 
         $('#st_vault_rag_recheck_btn').on('click', async () => {
             await refreshVaultDropdown({ toastOnReconnect: true, toastOnStillMissing: true });
         });
 
         await refreshVaultDropdown();
+        refreshCompilerUi();
     } catch (err) {
         console.error('[RavenVault] UI init failed:', err);
     }
@@ -3129,7 +4486,7 @@ function registerSlashCommands() {
             }),
         ],
         callback: async (namedArgs) => {
-            const statusEl = document.getElementById('st_vault_rag_status_line');
+            const statusEl = getById('st_vault_rag_status_line');
             try {
                 const settings = getSettings();
                 const context = getContext();

@@ -23,7 +23,12 @@ import {
 import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { compileDocumentToVault } from '../core/doc-compiler.mjs';
+import {
+    buildCompiledVaultFiles,
+    compileDocumentToVault,
+    planWikiCompilation,
+    prepareDocumentChunks,
+} from '../core/doc-compiler.mjs';
 import { createVaultEmbedder, DEFAULT_TRANSFORMERS_MODEL } from '../core/embedder.mjs';
 import { convertLorebookToMarkdownNotes } from '../core/lorebook-converter.mjs';
 import { ObsidianVaultIndex, queryVaultsUnified } from '../core/vault-index.mjs';
@@ -39,6 +44,7 @@ const ALLOWED_EMBEDDER_MODES = new Set(['transformers', 'lexical', 'openai']);
 const ALLOWED_EMBEDDER_SECRET_KEYS = new Set(['', 'api_key_openai', 'api_key_openrouter', 'api_key_custom']);
 const MAX_COMPILE_RAW_TEXT_CHARS = 500_000;
 const MAX_LOREBOOK_JSON_CHARS = 2_000_000;
+const MAX_STATUS_NOTE_SCAN_DEPTH = 8;
 const TIER_PRECEDENCE = Object.freeze({
     chat: 3,
     character: 2,
@@ -317,6 +323,11 @@ async function validateCompilerApiBaseUrl(req, rawUrl) {
     }
     if (parsed.username || parsed.password) {
         const err = new Error('Compiler apiBaseUrl must not contain embedded credentials.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (parsed.search || parsed.hash) {
+        const err = new Error('Compiler apiBaseUrl must not contain query parameters or hash fragments.');
         err.statusCode = 400;
         throw err;
     }
@@ -983,44 +994,182 @@ async function withMetaLock(metaPath, fn) {
     }
 }
 
+function dedupeNormalizedMetaList(rawList) {
+    const list = Array.isArray(rawList) ? rawList : [];
+    const deduped = [];
+    const seen = new Set();
+    for (const item of list) {
+        const clean = normalizeMetaRelPath(item);
+        if (clean && !seen.has(clean)) {
+            seen.add(clean);
+            deduped.push(clean);
+        }
+    }
+    return deduped;
+}
+
 async function readVaultMeta(metaPath) {
     try {
         const raw = await readFile(metaPath, 'utf8');
         const parsed = JSON.parse(raw);
-        const list = Array.isArray(parsed?.disabledRelPaths) ? parsed.disabledRelPaths : [];
-        const deduped = [];
-        const seen = new Set();
-        for (const item of list) {
-            const clean = normalizeMetaRelPath(item);
-            if (clean && !seen.has(clean)) {
-                seen.add(clean);
-                deduped.push(clean);
-            }
-        }
-        return { disabledRelPaths: deduped };
+        return {
+            disabledRelPaths: dedupeNormalizedMetaList(parsed?.disabledRelPaths),
+            pinnedRelPaths: dedupeNormalizedMetaList(parsed?.pinnedRelPaths),
+            unpinnedRelPaths: dedupeNormalizedMetaList(parsed?.unpinnedRelPaths),
+        };
     } catch (err) {
         if (err?.code === 'ENOENT' || err instanceof SyntaxError) {
-            return { disabledRelPaths: [] };
+            return {
+                disabledRelPaths: [],
+                pinnedRelPaths: [],
+                unpinnedRelPaths: [],
+            };
         }
         throw err;
     }
 }
 
-async function writeVaultMetaAtomic(metaPath, disabledRelPaths) {
-    const cleanList = [...new Set(
-        (Array.isArray(disabledRelPaths) ? disabledRelPaths : [])
-            .map(normalizeMetaRelPath)
-            .filter(Boolean),
-    )].sort();
+async function writeVaultMetaAtomic(metaPath, metaInput) {
+    if (!metaInput || typeof metaInput !== 'object' || Array.isArray(metaInput)) {
+        throw new TypeError('writeVaultMetaAtomic requires a { disabledRelPaths, pinnedRelPaths, unpinnedRelPaths } object.');
+    }
+    const disabledRelPaths = dedupeNormalizedMetaList(metaInput.disabledRelPaths).sort();
+    const pinnedRelPaths = dedupeNormalizedMetaList(metaInput.pinnedRelPaths).sort();
+    const pinnedSet = new Set(pinnedRelPaths);
+    const unpinnedRelPaths = dedupeNormalizedMetaList(metaInput.unpinnedRelPaths)
+        .filter(p => !pinnedSet.has(p))
+        .sort();
+    const normalized = {
+        disabledRelPaths,
+        pinnedRelPaths,
+        unpinnedRelPaths,
+    };
     await mkdir(path.dirname(metaPath), { recursive: true });
     const tmp = `${metaPath}.tmp-${process.pid}-${randomUUID()}`;
     try {
-        await writeFile(tmp, `${JSON.stringify({ disabledRelPaths: cleanList }, null, 2)}\n`, 'utf8');
+        await writeFile(tmp, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
         await rename(tmp, metaPath);
     } finally {
         await unlink(tmp).catch(() => {});
     }
-    return cleanList;
+    return normalized;
+}
+
+function computeVaultPinnedStats(idx, meta) {
+    const disabledSet = new Set(Array.isArray(meta?.disabledRelPaths) ? meta.disabledRelPaths : []);
+    const pinnedSet = new Set(Array.isArray(meta?.pinnedRelPaths) ? meta.pinnedRelPaths : []);
+    const unpinnedSet = new Set(Array.isArray(meta?.unpinnedRelPaths) ? meta.unpinnedRelPaths : []);
+    const rows = idx.db.prepare(`
+        SELECT
+            p.rel_path,
+            p.rag_enabled,
+            p.is_constant,
+            COALESCE(SUM(s.token_estimate), 0) AS token_estimate
+        FROM pages p
+        LEFT JOIN sections s ON s.page_id = p.page_id
+        GROUP BY p.page_id
+    `).all();
+
+    let pinnedNoteCount = 0;
+    let pinnedTokenEstimate = 0;
+    for (const row of rows) {
+        const ragEnabled = Number(row.rag_enabled ?? 1) !== 0;
+        if (!ragEnabled || disabledSet.has(row.rel_path)) continue;
+        const yamlConstant = Number(row.is_constant ?? 0) !== 0;
+        const isEffectivePinned = pinnedSet.has(row.rel_path) || (yamlConstant && !unpinnedSet.has(row.rel_path));
+        if (!isEffectivePinned) continue;
+        pinnedNoteCount += 1;
+        pinnedTokenEstimate += Math.max(0, Number(row.token_estimate ?? 0) || 0);
+    }
+    return { pinnedNoteCount, pinnedTokenEstimate };
+}
+
+async function preflightExistingVaultPaths(req, rawVaultId = 'default', externalPath = '') {
+    if (externalPath && String(externalPath).trim()) {
+        if (!(await isAdminAuthorized(req))) {
+            const err = new Error('Admin privileges are required to access external vault directories.');
+            err.statusCode = 403;
+            throw err;
+        }
+        const rawAllowed = process.env.ST_VAULT_RAG_EXTERNAL_DIRS || '';
+        const allowedRoots = rawAllowed.split(path.delimiter).map(s => s.trim()).filter(Boolean);
+        if (allowedRoots.length === 0) {
+            const err = new Error('External vault paths are disabled unless ST_VAULT_RAG_EXTERNAL_DIRS is set.');
+            err.statusCode = 403;
+            throw err;
+        }
+        let verifiedDir = null;
+        for (const allowedRoot of allowedRoots) {
+            try {
+                verifiedDir = await assertPathUnderRoot(allowedRoot, externalPath, { allowEqual: true });
+                break;
+            } catch {
+                // Check next allowed root.
+            }
+        }
+        if (!verifiedDir) {
+            const err = new Error('External vault path is not inside ST_VAULT_RAG_EXTERNAL_DIRS.');
+            err.statusCode = 403;
+            throw err;
+        }
+        let extStat;
+        try {
+            extStat = await lstat(verifiedDir);
+        } catch (err) {
+            if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+                return null;
+            }
+            throw err;
+        }
+        if (extStat.isSymbolicLink() || !extStat.isDirectory()) {
+            return null;
+        }
+        return resolveVaultPaths(req, rawVaultId, externalPath);
+    }
+
+    const vaultId = String(rawVaultId || 'default').trim();
+    if (!SAFE_VAULT_ID_RE.test(vaultId)) {
+        const err = new Error(`Invalid vaultId '${vaultId}'. Use 1-64 alphanumeric, '_' or '-' chars.`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const vaultsRoot = getUserVaultsRoot(req);
+    const candidateVaultDir = await assertPathUnderRoot(vaultsRoot, path.join(vaultsRoot, vaultId));
+    let st;
+    try {
+        st = await lstat(candidateVaultDir);
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+            return null;
+        }
+        throw err;
+    }
+    if (st.isSymbolicLink() || !st.isDirectory()) {
+        return null;
+    }
+    return resolveVaultPaths(req, vaultId, '');
+}
+
+function sanitizeCompilerUpstreamError(rawErr, rawApiKey = '') {
+    let message = rawErr instanceof Error ? rawErr.message : String(rawErr ?? '');
+    const key = typeof rawApiKey === 'string' ? rawApiKey : '';
+    const trimmedKey = key.trim();
+    if (key && key !== 'not-needed') {
+        message = message.split(key).join('[REDACTED]');
+    }
+    if (trimmedKey && trimmedKey !== 'not-needed' && trimmedKey !== key) {
+        message = message.split(trimmedKey).join('[REDACTED]');
+    }
+    message = message
+        .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+        .replace(/[\x00-\x1f\x7f]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 240) || 'Upstream compiler request failed.';
+    const err = new Error(message);
+    err.statusCode = 502;
+    return err;
 }
 
 function sendError(res, err) {
@@ -1043,6 +1192,37 @@ function sendError(res, err) {
     res.status(code).json({ ok: false, error: message });
 }
 
+async function countVaultMarkdownNotes(dirPath, depth = 0) {
+    if (depth > MAX_STATUS_NOTE_SCAN_DEPTH) {
+        return 0;
+    }
+    let entries;
+    try {
+        entries = await readdir(dirPath, { withFileTypes: true });
+    } catch (err) {
+        if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' || err?.code === 'EACCES' || err?.code === 'EPERM') {
+            return 0;
+        }
+        throw err;
+    }
+
+    let count = 0;
+    for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue;
+        if (entry.name.startsWith('.')) continue;
+
+        if (entry.isFile()) {
+            const lowerName = entry.name.toLowerCase();
+            if (lowerName.endsWith('.md') || lowerName.endsWith('.markdown')) {
+                count += 1;
+            }
+        } else if (entry.isDirectory() && depth < MAX_STATUS_NOTE_SCAN_DEPTH) {
+            count += await countVaultMarkdownNotes(path.join(dirPath, entry.name), depth + 1);
+        }
+    }
+    return count;
+}
+
 export async function init(router) {
     router.get('/status', async (req, res) => {
         try {
@@ -1052,11 +1232,29 @@ export async function init(router) {
             try {
                 const entries = await readdir(vaultsRoot, { withFileTypes: true });
                 vaults = entries
-                    .filter(e => e.isDirectory() && SAFE_VAULT_ID_RE.test(e.name))
+                    .filter(e => e.isDirectory() && !e.isSymbolicLink() && SAFE_VAULT_ID_RE.test(e.name))
                     .map(e => e.name)
                     .sort();
             } catch (err) {
-                if (err?.code !== 'ENOENT') throw err;
+                if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') throw err;
+            }
+
+            const counts = await Promise.all(
+                vaults.map(async vaultId => [
+                    vaultId,
+                    await countVaultMarkdownNotes(path.join(vaultsRoot, vaultId), 0),
+                ]),
+            );
+            const vaultCounts = {};
+            let totalNotes = 0;
+            for (const [vaultId, noteCount] of counts) {
+                Object.defineProperty(vaultCounts, vaultId, {
+                    value: noteCount,
+                    enumerable: true,
+                    writable: true,
+                    configurable: true,
+                });
+                totalNotes += noteCount;
             }
 
             const prefix = indexRoot.endsWith(path.sep) ? indexRoot : `${indexRoot}${path.sep}`;
@@ -1072,6 +1270,8 @@ export async function init(router) {
                 pluginId: info.id,
                 vaults,
                 activeIndexes,
+                totalNotes,
+                vaultCounts,
             });
         } catch (err) {
             sendError(res, err);
@@ -1200,22 +1400,133 @@ export async function init(router) {
                 async ({ idx, resolved }) => {
                     await idx.ensureFresh();
                     const rawNotes = idx.db
-                        .prepare('SELECT page_id, rel_path, title, entity_type, visibility, lead_summary, rag_enabled FROM pages ORDER BY rel_path ASC')
+                        .prepare(`
+                            SELECT
+                                p.page_id,
+                                p.rel_path,
+                                p.title,
+                                p.entity_type,
+                                p.visibility,
+                                p.lead_summary,
+                                p.rag_enabled,
+                                p.is_constant,
+                                COALESCE(SUM(s.token_estimate), 0) AS token_estimate
+                            FROM pages p
+                            LEFT JOIN sections s ON s.page_id = p.page_id
+                            GROUP BY p.page_id
+                            ORDER BY p.rel_path ASC
+                        `)
                         .all();
                     const metaPath = await getVaultMetaPath(req, resolved.vaultId);
                     const meta = await readVaultMeta(metaPath);
                     const disabledSet = new Set(meta.disabledRelPaths);
-                    const notes = rawNotes.map(row => ({
-                        ...row,
-                        ragEnabled: Number(row.rag_enabled ?? 1) !== 0,
-                        disabled: disabledSet.has(row.rel_path),
-                    }));
+                    const pinnedSet = new Set(meta.pinnedRelPaths);
+                    const unpinnedSet = new Set(meta.unpinnedRelPaths);
+                    let pinnedNoteCount = 0;
+                    let pinnedTokenEstimate = 0;
+                    const notes = rawNotes.map(row => {
+                        const ragEnabled = Number(row.rag_enabled ?? 1) !== 0;
+                        const disabled = disabledSet.has(row.rel_path);
+                        const yamlConstant = Number(row.is_constant ?? 0) !== 0;
+                        const pinned = pinnedSet.has(row.rel_path) || (yamlConstant && !unpinnedSet.has(row.rel_path));
+                        const tokenEstimate = Math.max(0, Number(row.token_estimate ?? 0) || 0);
+                        if (ragEnabled && !disabled && pinned) {
+                            pinnedNoteCount += 1;
+                            pinnedTokenEstimate += tokenEstimate;
+                        }
+                        return {
+                            ...row,
+                            token_estimate: tokenEstimate,
+                            tokenEstimate,
+                            ragEnabled,
+                            disabled,
+                            yamlConstant,
+                            pinned,
+                        };
+                    });
                     return {
                         ok: true,
                         vaultId: resolved.vaultId,
                         stats: idx.getStats(),
                         disabledRelPaths: meta.disabledRelPaths,
+                        pinnedRelPaths: meta.pinnedRelPaths,
+                        unpinnedRelPaths: meta.unpinnedRelPaths,
+                        pinnedNoteCount,
+                        pinnedTokenEstimate,
                         notes,
+                    };
+                },
+            );
+            res.json(payload);
+        } catch (err) {
+            sendError(res, err);
+        }
+    });
+
+    router.post('/notes/pin', async (req, res) => {
+        try {
+            const payload = await withVaultIndex(
+                req,
+                {
+                    vaultId: req.body?.vaultId,
+                    externalPath: req.body?.externalPath,
+                    ...extractEmbedderPayload(req.body),
+                },
+                async ({ idx, resolved }) => {
+                    const { cleanRel } = await validateNotePath(resolved.vaultDir, req.body?.relPath, { mustExist: false });
+                    await idx.ensureFresh();
+                    const pageRow = idx.db
+                        .prepare('SELECT is_constant FROM pages WHERE rel_path = ?')
+                        .get(cleanRel);
+                    const yamlConstant = Number(pageRow?.is_constant ?? 0) !== 0;
+                    const metaPath = await getVaultMetaPath(req, resolved.vaultId);
+                    const result = await withMetaLock(metaPath, async () => {
+                        const meta = await readVaultMeta(metaPath);
+                        const pinnedSet = new Set(meta.pinnedRelPaths);
+                        const unpinnedSet = new Set(meta.unpinnedRelPaths);
+                        const curPinned = pinnedSet.has(cleanRel) || (yamlConstant && !unpinnedSet.has(cleanRel));
+                        const nextPinned = typeof req.body?.pinned === 'boolean'
+                            ? req.body.pinned
+                            : !curPinned;
+                        if (yamlConstant) {
+                            pinnedSet.delete(cleanRel);
+                            if (nextPinned) {
+                                unpinnedSet.delete(cleanRel);
+                            } else {
+                                unpinnedSet.add(cleanRel);
+                            }
+                        } else {
+                            unpinnedSet.delete(cleanRel);
+                            if (nextPinned) {
+                                pinnedSet.add(cleanRel);
+                            } else {
+                                pinnedSet.delete(cleanRel);
+                            }
+                        }
+                        const updatedMeta = await writeVaultMetaAtomic(metaPath, {
+                            disabledRelPaths: meta.disabledRelPaths,
+                            pinnedRelPaths: [...pinnedSet],
+                            unpinnedRelPaths: [...unpinnedSet],
+                        });
+                        const { pinnedNoteCount, pinnedTokenEstimate } = computeVaultPinnedStats(idx, updatedMeta);
+                        return {
+                            nextPinned,
+                            pinnedRelPaths: updatedMeta.pinnedRelPaths,
+                            unpinnedRelPaths: updatedMeta.unpinnedRelPaths,
+                            pinnedNoteCount,
+                            pinnedTokenEstimate,
+                        };
+                    });
+                    return {
+                        ok: true,
+                        vaultId: resolved.vaultId,
+                        relPath: cleanRel,
+                        pinned: result.nextPinned,
+                        yamlConstant,
+                        pinnedRelPaths: result.pinnedRelPaths,
+                        unpinnedRelPaths: result.unpinnedRelPaths,
+                        pinnedNoteCount: result.pinnedNoteCount,
+                        pinnedTokenEstimate: result.pinnedTokenEstimate,
                     };
                 },
             );
@@ -1234,8 +1545,9 @@ export async function init(router) {
                     externalPath: req.body?.externalPath,
                     ...extractEmbedderPayload(req.body),
                 },
-                async ({ resolved }) => {
+                async ({ idx, resolved }) => {
                     const { cleanRel } = await validateNotePath(resolved.vaultDir, req.body?.relPath, { mustExist: false });
+                    await idx.ensureFresh();
                     const metaPath = await getVaultMetaPath(req, resolved.vaultId);
                     const result = await withMetaLock(metaPath, async () => {
                         const meta = await readVaultMeta(metaPath);
@@ -1248,8 +1560,18 @@ export async function init(router) {
                         } else {
                             disabledSet.delete(cleanRel);
                         }
-                        const disabledRelPaths = await writeVaultMetaAtomic(metaPath, [...disabledSet]);
-                        return { nextDisabled, disabledRelPaths };
+                        const updatedMeta = await writeVaultMetaAtomic(metaPath, {
+                            disabledRelPaths: [...disabledSet],
+                            pinnedRelPaths: meta.pinnedRelPaths,
+                            unpinnedRelPaths: meta.unpinnedRelPaths,
+                        });
+                        const { pinnedNoteCount, pinnedTokenEstimate } = computeVaultPinnedStats(idx, updatedMeta);
+                        return {
+                            nextDisabled,
+                            disabledRelPaths: updatedMeta.disabledRelPaths,
+                            pinnedNoteCount,
+                            pinnedTokenEstimate,
+                        };
                     });
                     return {
                         ok: true,
@@ -1257,6 +1579,8 @@ export async function init(router) {
                         relPath: cleanRel,
                         disabled: result.nextDisabled,
                         disabledRelPaths: result.disabledRelPaths,
+                        pinnedNoteCount: result.pinnedNoteCount,
+                        pinnedTokenEstimate: result.pinnedTokenEstimate,
                     };
                 },
             );
@@ -1342,9 +1666,15 @@ export async function init(router) {
                     const metaPath = await getVaultMetaPath(req, resolved.vaultId);
                     await withMetaLock(metaPath, async () => {
                         const meta = await readVaultMeta(metaPath);
-                        if (meta.disabledRelPaths.includes(cleanRel)) {
-                            const pruned = meta.disabledRelPaths.filter(p => p !== cleanRel);
-                            await writeVaultMetaAtomic(metaPath, pruned);
+                        const hasDisabled = meta.disabledRelPaths.includes(cleanRel);
+                        const hasPinned = meta.pinnedRelPaths.includes(cleanRel);
+                        const hasUnpinned = meta.unpinnedRelPaths.includes(cleanRel);
+                        if (hasDisabled || hasPinned || hasUnpinned) {
+                            await writeVaultMetaAtomic(metaPath, {
+                                disabledRelPaths: meta.disabledRelPaths.filter(p => p !== cleanRel),
+                                pinnedRelPaths: meta.pinnedRelPaths.filter(p => p !== cleanRel),
+                                unpinnedRelPaths: meta.unpinnedRelPaths.filter(p => p !== cleanRel),
+                            });
                         }
                     });
                     return { ok: true, vaultId: resolved.vaultId, deleted: cleanRel, sync: syncResult };
@@ -1403,6 +1733,8 @@ export async function init(router) {
                         const result = await idx.queryVault({
                             ...queryArgs,
                             disabledRelPaths: meta.disabledRelPaths,
+                            pinnedRelPaths: meta.pinnedRelPaths,
+                            unpinnedRelPaths: meta.unpinnedRelPaths,
                         });
                         const relByPageId = new Map(
                             idx.db.prepare('SELECT page_id, rel_path FROM pages').all().map(r => [r.page_id, r.rel_path]),
@@ -1431,6 +1763,8 @@ export async function init(router) {
                     hits: [],
                     neighborSummaries: [],
                     tokenEstimate: 0,
+                    pinnedCount: 0,
+                    pinnedTokenEstimate: 0,
                     latencyMs: 0,
                     gatedOut: true,
                     telemetry: {
@@ -1439,6 +1773,8 @@ export async function init(router) {
                         gazetteerHits: 0,
                         effectiveEmbedderMode,
                         embedderFallbackReason: null,
+                        pinnedCount: 0,
+                        pinnedTokenEstimate: 0,
                     },
                 });
             }
@@ -1513,6 +1849,8 @@ export async function init(router) {
                         vaultId: spec.resolved.vaultId,
                         index: lease.idx,
                         disabledRelPaths: meta.disabledRelPaths,
+                        pinnedRelPaths: meta.pinnedRelPaths,
+                        unpinnedRelPaths: meta.unpinnedRelPaths,
                     });
                 }
 
@@ -1539,6 +1877,182 @@ export async function init(router) {
                     tiers: activeTiers.map(t => ({ tier: t.tier, vaultId: t.vaultId })),
                     ...result,
                     hits,
+                });
+            } finally {
+                for (const lease of leasesByDbPath.values()) {
+                    lease.release();
+                }
+            }
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/vaults/pinned-summary', async (req, res) => {
+        try {
+            if (req.body?.tiers !== undefined) {
+                if (!Array.isArray(req.body.tiers)) {
+                    return res.status(400).json({ ok: false, error: 'tiers must be an array when provided.' });
+                }
+                if (req.body.tiers.length === 0) {
+                    return res.json({
+                        ok: true,
+                        pinnedNoteCount: 0,
+                        pinnedTokenEstimate: 0,
+                        tiers: [],
+                    });
+                }
+            }
+
+            const rawItems = req.body?.tiers !== undefined
+                ? req.body.tiers
+                : [{
+                    tier: 'global',
+                    vaultId: String(req.body?.vaultId || 'default').trim(),
+                    externalPath: String(req.body?.externalPath ?? '').trim(),
+                }];
+
+            const validatedItems = rawItems.map((item, idxPos) => {
+                if (!item || typeof item !== 'object') {
+                    const err = new Error(`Invalid tier entry at index ${idxPos}.`);
+                    err.statusCode = 400;
+                    throw err;
+                }
+                const tier = String(item.tier ?? '').trim();
+                if (!Object.prototype.hasOwnProperty.call(TIER_PRECEDENCE, tier)) {
+                    const err = new Error(`Invalid tier '${tier}' at index ${idxPos}. Expected global, character, group, or chat.`);
+                    err.statusCode = 400;
+                    throw err;
+                }
+                const vaultId = String(item.vaultId ?? '').trim();
+                const externalPath = String(item.externalPath ?? '').trim();
+                if (!vaultId && !externalPath) {
+                    const err = new Error(`Tier '${tier}' at index ${idxPos} must provide non-empty vaultId or externalPath.`);
+                    err.statusCode = 400;
+                    throw err;
+                }
+                return {
+                    tier,
+                    precedence: TIER_PRECEDENCE[tier],
+                    idxPos,
+                    vaultId,
+                    externalPath,
+                    embedderMode: item.embedderMode ?? req.body?.embedderMode,
+                    embedderModel: item.embedderModel ?? req.body?.embedderModel,
+                    embedderApiUrl: item.embedderApiUrl ?? req.body?.embedderApiUrl,
+                    embedderSecretKey: item.embedderSecretKey ?? req.body?.embedderSecretKey,
+                };
+            });
+
+            validatedItems.sort((a, b) => (b.precedence - a.precedence) || (a.idxPos - b.idxPos));
+
+            const tierSpecs = [];
+            const seenDbPaths = new Set();
+            for (const item of validatedItems) {
+                const emb = await resolveEmbedderOptions(req, {
+                    embedderMode: item.embedderMode,
+                    embedderModel: item.embedderModel,
+                    embedderApiUrl: item.embedderApiUrl,
+                    embedderSecretKey: item.embedderSecretKey,
+                });
+                const resolved = await preflightExistingVaultPaths(req, item.vaultId, item.externalPath);
+                if (!resolved) {
+                    continue;
+                }
+                if (seenDbPaths.has(resolved.dbPath)) {
+                    continue;
+                }
+                seenDbPaths.add(resolved.dbPath);
+                tierSpecs.push({ tier: item.tier, resolved, emb });
+            }
+
+            if (tierSpecs.length === 0) {
+                return res.json({
+                    ok: true,
+                    pinnedNoteCount: 0,
+                    pinnedTokenEstimate: 0,
+                    tiers: [],
+                });
+            }
+
+            // Acquire unique dbPath leases in deterministic sorted dbPath order to prevent lock-ordering cycles.
+            const acquireOrder = [...tierSpecs].sort((a, b) => a.resolved.dbPath.localeCompare(b.resolved.dbPath));
+            const leasesByDbPath = new Map();
+            try {
+                for (const spec of acquireOrder) {
+                    const lease = await acquireVaultIndexWithResolved(req, spec.resolved, spec.emb);
+                    leasesByDbPath.set(spec.resolved.dbPath, lease);
+                }
+
+                const seenTitleKeys = new Set();
+                let pinnedNoteCount = 0;
+                let pinnedTokenEstimate = 0;
+                const tierSummaries = [];
+
+                for (const spec of tierSpecs) {
+                    const lease = leasesByDbPath.get(spec.resolved.dbPath);
+                    await lease.idx.ensureFresh();
+                    const metaPath = await getVaultMetaPath(req, spec.resolved.vaultId);
+                    const meta = await readVaultMeta(metaPath);
+                    const disabledSet = new Set(meta.disabledRelPaths);
+                    const pinnedSet = new Set(meta.pinnedRelPaths);
+                    const unpinnedSet = new Set(meta.unpinnedRelPaths);
+
+                    const rows = lease.idx.db.prepare(`
+                        SELECT
+                            p.page_id,
+                            p.rel_path,
+                            p.title_key,
+                            p.rag_enabled,
+                            p.is_constant,
+                            COALESCE(SUM(s.token_estimate), 0) AS token_estimate
+                        FROM pages p
+                        LEFT JOIN sections s ON s.page_id = p.page_id
+                        GROUP BY p.page_id
+                    `).all();
+
+                    const allowedTitleKeys = [];
+                    let tierPinnedCount = 0;
+                    let tierPinnedTokens = 0;
+
+                    for (const row of rows) {
+                        if (row.title_key && seenTitleKeys.has(row.title_key)) {
+                            continue;
+                        }
+                        const ragEnabled = Number(row.rag_enabled ?? 1) !== 0;
+                        if (!ragEnabled || disabledSet.has(row.rel_path)) {
+                            continue;
+                        }
+                        if (row.title_key) {
+                            allowedTitleKeys.push(row.title_key);
+                        }
+                        const yamlConstant = Number(row.is_constant ?? 0) !== 0;
+                        const isEffectivePinned = pinnedSet.has(row.rel_path) || (yamlConstant && !unpinnedSet.has(row.rel_path));
+                        if (isEffectivePinned) {
+                            tierPinnedCount += 1;
+                            tierPinnedTokens += Math.max(0, Number(row.token_estimate ?? 0) || 0);
+                        }
+                    }
+
+                    for (const tk of allowedTitleKeys) {
+                        seenTitleKeys.add(tk);
+                    }
+
+                    pinnedNoteCount += tierPinnedCount;
+                    pinnedTokenEstimate += tierPinnedTokens;
+                    tierSummaries.push({
+                        tier: spec.tier,
+                        vaultId: spec.resolved.vaultId,
+                        pinnedNoteCount: tierPinnedCount,
+                        pinnedTokenEstimate: tierPinnedTokens,
+                    });
+                }
+
+                return res.json({
+                    ok: true,
+                    pinnedNoteCount,
+                    pinnedTokenEstimate,
+                    tiers: tierSummaries,
                 });
             } finally {
                 for (const lease of leasesByDbPath.values()) {
@@ -1659,6 +2173,243 @@ export async function init(router) {
                 },
             );
             return res.json(payload);
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/compiler/prepare', async (req, res) => {
+        try {
+            const rawText = String(req.body?.rawText ?? '').trim();
+            if (!rawText) {
+                return res.status(400).json({ ok: false, error: 'Missing rawText to compile.' });
+            }
+            if (rawText.length > MAX_COMPILE_RAW_TEXT_CHARS) {
+                return res.status(413).json({
+                    ok: false,
+                    error: `rawText exceeds maximum allowed length (${MAX_COMPILE_RAW_TEXT_CHARS} characters).`,
+                });
+            }
+
+            const rawMaxChunk = req.body?.maxChunkChars;
+            const parsedMaxChunk = rawMaxChunk !== undefined && rawMaxChunk !== null && rawMaxChunk !== ''
+                ? Number(rawMaxChunk)
+                : Number.NaN;
+            const maxChunkChars = Number.isFinite(parsedMaxChunk) && parsedMaxChunk >= 200
+                ? Math.min(50_000, Math.max(200, Math.floor(parsedMaxChunk)))
+                : 5500;
+
+            const prepared = prepareDocumentChunks({ rawText, maxChunkChars });
+            if (prepared.chunks.length > 200) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'Document splits into too many chunks (max 200). Increase maxChunkChars or split the document.',
+                });
+            }
+            return res.json({ ok: true, ...prepared });
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/compiler/plan', async (req, res) => {
+        try {
+            const chunks = req.body?.chunks;
+            if (
+                !Array.isArray(chunks)
+                || chunks.length === 0
+                || chunks.length > 200
+                || chunks.some(c => typeof c !== 'string')
+            ) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'chunks must be a non-empty array of at most 200 strings.',
+                });
+            }
+
+            const rawChunkReplies = req.body?.rawChunkReplies;
+            if (
+                !Array.isArray(rawChunkReplies)
+                || rawChunkReplies.length !== chunks.length
+                || rawChunkReplies.some(r => typeof r !== 'string')
+            ) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'rawChunkReplies must be an array of strings matching chunks length.',
+                });
+            }
+
+            const parsedMax = Number(req.body?.maxEntities);
+            const maxEntities = Number.isFinite(parsedMax) && parsedMax > 0
+                ? Math.min(50, Math.max(1, Math.floor(parsedMax)))
+                : 30;
+
+            const planned = planWikiCompilation({ chunks, rawChunkReplies, maxEntities });
+            return res.json({ ok: true, ...planned });
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/compiler/finalize', async (req, res) => {
+        try {
+            const rawText = String(req.body?.rawText ?? '').trim();
+            if (!rawText) {
+                return res.status(400).json({ ok: false, error: 'Missing rawText to compile.' });
+            }
+            if (rawText.length > MAX_COMPILE_RAW_TEXT_CHARS) {
+                return res.status(413).json({
+                    ok: false,
+                    error: `rawText exceeds maximum allowed length (${MAX_COMPILE_RAW_TEXT_CHARS} characters).`,
+                });
+            }
+
+            const entities = req.body?.entities;
+            if (!Array.isArray(entities) || entities.length > 50) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'entities must be an array of at most 50 entries.',
+                });
+            }
+
+            const rawPageReplies = req.body?.rawPageReplies;
+            if (
+                !Array.isArray(rawPageReplies)
+                || rawPageReplies.length !== entities.length
+                || rawPageReplies.some(r => typeof r !== 'string')
+            ) {
+                return res.status(400).json({
+                    ok: false,
+                    error: 'rawPageReplies must be an array of strings matching entities length.',
+                });
+            }
+
+            const rawChunkCount = req.body?.chunkCount;
+            const parsedChunkCount = rawChunkCount !== undefined && rawChunkCount !== null && rawChunkCount !== ''
+                ? Number(rawChunkCount)
+                : Number.NaN;
+            const chunkCount = Number.isInteger(parsedChunkCount) && parsedChunkCount >= 0
+                ? parsedChunkCount
+                : (Array.isArray(req.body?.chunks) ? req.body.chunks.length : 0);
+
+            const payload = await withVaultIndex(
+                req,
+                {
+                    vaultId: req.body?.vaultId,
+                    externalPath: req.body?.externalPath,
+                    ...extractEmbedderPayload(req.body),
+                },
+                async ({ idx, resolved }) => {
+                    const built = buildCompiledVaultFiles({
+                        sourceName: String(req.body?.sourceName || 'uploaded-document'),
+                        rawText,
+                        subDir: req.body?.subDir,
+                        entities,
+                        rawPageReplies,
+                    });
+
+                    const filesToWrite = [built.rawFile, ...built.pageFiles, built.indexFile];
+                    const validatedTargets = [];
+                    for (const item of filesToWrite) {
+                        const { targetAbs } = await validateNotePath(resolved.vaultDir, item.relPath, { mustExist: false });
+                        validatedTargets.push({ targetAbs, content: item.content });
+                    }
+                    for (const target of validatedTargets) {
+                        await atomicWriteMarkdown(target.targetAbs, target.content);
+                    }
+
+                    const syncResult = await idx.syncVault();
+                    return {
+                        ok: true,
+                        vaultId: resolved.vaultId,
+                        compiled: {
+                            sourceName: built.cleanSourceName,
+                            chunkCount,
+                            entityCount: built.pageFiles.length,
+                            indexRelPath: built.indexFile.relPath,
+                            files: built.pageFiles.map(f => f.meta),
+                        },
+                        sync: syncResult,
+                    };
+                },
+            );
+            return res.json(payload);
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/compiler/test', async (req, res) => {
+        try {
+            const rawApiBaseUrl = String(req.body?.apiBaseUrl ?? '').trim();
+            if (!rawApiBaseUrl) {
+                return res.status(400).json({ ok: false, error: 'Missing compiler apiBaseUrl.' });
+            }
+            const validatedUrl = await validateCompilerApiBaseUrl(req, rawApiBaseUrl);
+            const rawApiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+            const headers = { 'Content-Type': 'application/json' };
+            if (rawApiKey) {
+                headers.Authorization = `Bearer ${rawApiKey}`;
+            }
+
+            let modelsResp;
+            try {
+                modelsResp = await fetch(`${validatedUrl}/models`, {
+                    method: 'GET',
+                    headers,
+                    redirect: 'error',
+                    signal: AbortSignal.timeout(10_000),
+                });
+            } catch (err) {
+                throw sanitizeCompilerUpstreamError(err, rawApiKey);
+            }
+
+            if (modelsResp.ok) {
+                const json = await modelsResp.json().catch(() => null);
+                if (json && typeof json === 'object' && !Array.isArray(json)) {
+                    const modelCount = Array.isArray(json?.data)
+                        ? json.data.length
+                        : (Array.isArray(json?.models) ? json.models.length : null);
+                    return res.json({ ok: true, apiBaseUrl: validatedUrl, modelCount });
+                }
+            }
+
+            const model = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+            const chatPayload = {
+                messages: [{ role: 'user', content: 'ping' }],
+                max_tokens: 1,
+                temperature: 0,
+            };
+            if (model) {
+                chatPayload.model = model;
+            }
+
+            let chatResp;
+            try {
+                chatResp = await fetch(`${validatedUrl}/chat/completions`, {
+                    method: 'POST',
+                    headers,
+                    body: JSON.stringify(chatPayload),
+                    redirect: 'error',
+                    signal: AbortSignal.timeout(10_000),
+                });
+            } catch (err) {
+                throw sanitizeCompilerUpstreamError(err, rawApiKey);
+            }
+
+            if (!chatResp.ok) {
+                const errText = await chatResp.text().catch(() => '');
+                throw sanitizeCompilerUpstreamError(
+                    `Upstream compiler HTTP ${chatResp.status}${errText ? `: ${errText}` : ''}`,
+                    rawApiKey,
+                );
+            }
+
+            const chatJson = await chatResp.json().catch(() => null);
+            if (chatJson && typeof chatJson === 'object' && !Array.isArray(chatJson)) {
+                return res.json({ ok: true, apiBaseUrl: validatedUrl, modelCount: null });
+            }
+            throw sanitizeCompilerUpstreamError('Upstream compiler endpoint did not return valid OpenAI JSON.', rawApiKey);
         } catch (err) {
             return sendError(res, err);
         }

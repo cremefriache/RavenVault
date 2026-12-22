@@ -25,7 +25,7 @@ import {
     parseMarkdownNote,
 } from './markdown-parser.mjs';
 
-const SCHEMA_VERSION = '3';
+const SCHEMA_VERSION = '4';
 
 const TIER_PRECEDENCE = {
     chat: 3,
@@ -34,10 +34,10 @@ const TIER_PRECEDENCE = {
     global: 1,
 };
 
-function normalizeDisabledRelPaths(disabledRelPaths) {
+function normalizeRelPathSet(relPaths) {
     const set = new Set();
-    if (!disabledRelPaths) return set;
-    for (const raw of disabledRelPaths) {
+    if (!relPaths) return set;
+    for (const raw of relPaths) {
         const clean = String(raw ?? '')
             .replace(/\\/g, '/')
             .replace(/^\/+/, '')
@@ -46,6 +46,8 @@ function normalizeDisabledRelPaths(disabledRelPaths) {
     }
     return set;
 }
+
+const normalizeDisabledRelPaths = normalizeRelPathSet;
 
 function buildPageLookupMaps(pages) {
     const byId = new Map();
@@ -212,11 +214,14 @@ const ENGLISH_STOPWORDS = new Set([
 ]);
 
 const SMALL_VAULT_CHITCHAT_TERMS = new Set([
-    'afternoon', 'alright', 'breakfast', 'coffee', 'dinner', 'doing', 'evening', 'feel',
-    'feeling', 'fine', 'headache', 'hello', 'hey', 'hi', 'how', 'hungry', 'lunch', 'maybe',
-    'morning', 'nice', 'night', 'ok', 'okay', 'outside', 'please', 'rain', 'raining', 'sleep',
-    'slept', 'soon', 'sorry', 'thank', 'thanks', 'tired', 'today', 'tomorrow', 'tonight',
-    'weather', 'yesterday',
+    'afternoon', 'alright', 'appreciate', 'appreciated', 'appreciates', 'appreciating',
+    'breakfast', 'bye', 'coffee', 'dinner', 'doing', 'earlier', 'evening', 'feel', 'feeling',
+    'fine', 'glad', 'goodbye', 'goodnight', 'great', 'happy', 'headache', 'hello', 'help',
+    'helped', 'helping', 'helps', 'hey', 'hi', 'hope', 'hoped', 'hoping', 'how', 'hungry',
+    'lately', 'lunch', 'maybe', 'morning', 'neck', 'nice', 'night', 'ok', 'okay', 'outside', 'please',
+    'rain', 'raining', 'really', 'recently', 'sleep', 'slept', 'soon', 'sorry', 'thank',
+    'thanks', 'tired', 'today', 'tomorrow', 'tonight', 'weather', 'welcome', 'wonderful',
+    'worried', 'worry', 'worries', 'worrying', 'yesterday',
 ]);
 
 const GENERIC_STRUCTURAL_HEADINGS = new Set([
@@ -361,7 +366,8 @@ function computeSmallVaultBm25Plus({ activeTerms, candidateEntry, corpusEntries,
         }
         if (df === 0) continue;
 
-        const idf = Math.max(1.4, 1.6 * Math.log(1 + (N + 0.5) / (df + 0.5)));
+        const effN = (df < N || N === 1) ? Math.max(N, 24) : N;
+        const idf = Math.max(1.4, 1.6 * Math.log(1 + (effN + 0.5) / (df + 0.5)));
         const cTitle = countOccurrencesInField(candidateEntry.titleTokens, candidateEntry.titleNorm, term, termStem, isCjk);
         const cAliases = countOccurrencesInField(candidateEntry.aliasTokens, candidateEntry.aliasesNorm, term, termStem, isCjk);
         const cHeading = countOccurrencesInField(candidateEntry.headingTokens, candidateEntry.headingNorm, term, termStem, isCjk);
@@ -474,6 +480,8 @@ function extractSearchTerms(queryText, maxTokens = 28) {
 
     const expressions = [];
     const individualTerms = [];
+    const contentExpressions = [];
+    const contentTerms = [];
     const seen = new Set();
 
     // 1. Preserve hyphenated/slashed alphanumeric codes (e.g. "Form-7B" -> `"form 7b"`).
@@ -484,7 +492,14 @@ function extractSearchTerms(queryText, maxTokens = 28) {
             const phrase = `${p1} ${p2}`;
             if (!seen.has(phrase)) {
                 seen.add(phrase);
-                expressions.push(`"${phrase.replace(/"/g, '""')}"`);
+                const expr = `"${phrase.replace(/"/g, '""')}"`;
+                expressions.push(expr);
+                if (
+                    (!ENGLISH_STOPWORDS.has(p1) && !SMALL_VAULT_CHITCHAT_TERMS.has(p1)) ||
+                    (!ENGLISH_STOPWORDS.has(p2) && !SMALL_VAULT_CHITCHAT_TERMS.has(p2))
+                ) {
+                    contentExpressions.push(expr);
+                }
                 if (expressions.length >= maxTokens) break;
             }
         }
@@ -501,11 +516,16 @@ function extractSearchTerms(queryText, maxTokens = 28) {
         if (!hasDigit && !isCjk && ENGLISH_STOPWORDS.has(lower)) continue;
         if (seen.has(lower)) continue;
         seen.add(lower);
+        const expr = `"${lower.replace(/"/g, '""')}"`;
         individualTerms.push(lower);
-        expressions.push(`"${lower.replace(/"/g, '""')}"`);
+        expressions.push(expr);
+        if (!SMALL_VAULT_CHITCHAT_TERMS.has(lower)) {
+            contentTerms.push(lower);
+            contentExpressions.push(expr);
+        }
     }
 
-    return { expressions, individualTerms };
+    return { expressions, individualTerms, contentExpressions, contentTerms };
 }
 
 /**
@@ -629,7 +649,8 @@ export class ObsidianVaultIndex {
                 visibility TEXT NOT NULL DEFAULT 'public',
                 known_by_json TEXT NOT NULL DEFAULT '[]',
                 lead_summary TEXT NOT NULL,
-                rag_enabled INTEGER NOT NULL DEFAULT 1
+                rag_enabled INTEGER NOT NULL DEFAULT 1,
+                is_constant INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS sections (
@@ -667,6 +688,7 @@ export class ObsidianVaultIndex {
             CREATE INDEX IF NOT EXISTS idx_sections_page ON sections(page_id);
             CREATE INDEX IF NOT EXISTS idx_links_to_target ON page_links(to_target_key);
             CREATE INDEX IF NOT EXISTS idx_pages_rag_enabled ON pages(rag_enabled);
+            CREATE INDEX IF NOT EXISTS idx_pages_is_constant ON pages(is_constant);
         `;
 
         if (needsSchemaMigration) {
@@ -822,8 +844,8 @@ export class ObsidianVaultIndex {
             const insertPage = this.db.prepare(`
                 INSERT INTO pages (
                     page_id, rel_path, file_sha256, title, title_key, entity_type,
-                    aliases_json, tags_json, visibility, known_by_json, lead_summary, rag_enabled
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    aliases_json, tags_json, visibility, known_by_json, lead_summary, rag_enabled, is_constant
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `);
             const insertSection = this.db.prepare(`
                 INSERT INTO sections (
@@ -872,6 +894,7 @@ export class ObsidianVaultIndex {
                         JSON.stringify(parsed.knownBy),
                         parsed.leadSummary,
                         parsed.ragEnabled === false ? 0 : 1,
+                        parsed.constant === true ? 1 : 0,
                     );
 
                     const aliasesJoined = parsed.aliases.join(' | ');
@@ -1081,6 +1104,7 @@ export class ObsidianVaultIndex {
             knownBy: JSON.parse(row.known_by_json || '[]'),
             leadSummary: row.lead_summary,
             ragEnabled: Number(row.rag_enabled ?? 1) !== 0,
+            isConstant: Number(row.is_constant ?? 0) !== 0,
         }));
     }
 
@@ -1118,7 +1142,7 @@ export class ObsidianVaultIndex {
             .normalize('NFC')
             .replace(/[’']/g, "'");
 
-        const disabledSet = normalizeDisabledRelPaths(disabledRelPaths);
+        const disabledSet = normalizeRelPathSet(disabledRelPaths);
         const allowedPageIds = new Set();
         const allowedPages = [];
         const allowedById = new Map();
@@ -1186,6 +1210,8 @@ export class ObsidianVaultIndex {
         expandHops = 1,
         rrfK = 60,
         disabledRelPaths = null,
+        pinnedRelPaths = null,
+        unpinnedRelPaths = null,
     }) {
         if (this._closed) {
             throw new Error('ObsidianVaultIndex is closed.');
@@ -1218,6 +1244,8 @@ export class ObsidianVaultIndex {
                 hits: [],
                 neighborSummaries: [],
                 tokenEstimate: 0,
+                pinnedCount: 0,
+                pinnedTokenEstimate: 0,
                 latencyMs: 0,
                 gatedOut: true,
                 telemetry: {
@@ -1226,6 +1254,8 @@ export class ObsidianVaultIndex {
                     gazetteerHits: 0,
                     effectiveEmbedderMode: this.embedder.mode,
                     embedderFallbackReason: this.embedder.fallbackReason ?? null,
+                    pinnedCount: 0,
+                    pinnedTokenEstimate: 0,
                 },
             };
         }
@@ -1265,6 +1295,8 @@ export class ObsidianVaultIndex {
                 hits: [],
                 neighborSummaries: [],
                 tokenEstimate: 0,
+                pinnedCount: 0,
+                pinnedTokenEstimate: 0,
                 latencyMs: Number((performance.now() - t0).toFixed(2)),
                 gatedOut: true,
                 telemetry: {
@@ -1273,6 +1305,8 @@ export class ObsidianVaultIndex {
                     gazetteerHits: 0,
                     effectiveEmbedderMode: this.embedder.mode,
                     embedderFallbackReason: this.embedder.fallbackReason ?? null,
+                    pinnedCount: 0,
+                    pinnedTokenEstimate: 0,
                 },
             };
         }
@@ -1293,13 +1327,75 @@ export class ObsidianVaultIndex {
         const totalAllowedSections = allSections.length;
         const isSmallCorpus = totalAllowedSections > 0 && totalAllowedSections < 8;
 
+        const renderPrompt = (hitsList, neighborsList = []) =>
+            renderFormattedPrompt(hitsList, neighborsList, h => h.page.pageId);
+
+        const trimSingleHitToFit = item =>
+            trimSingleHitToBudget(item, safeBudget, h => h.page.pageId);
+
+        const mapHit = h => ({
+            sectionId: h.section.section_id,
+            pageId: h.page.pageId,
+            title: h.page.title,
+            headingPath: h.section.heading_path,
+            isConstant: Boolean(h.isConstant),
+            rrfScore: Number(h.rrfScore.toFixed(5)),
+            rAlias: h.rAlias,
+            rFts: h.rFts,
+            rDense: h.rDense,
+            bm25: Number(h.bm25.toFixed(3)),
+            cosine: Number(h.cosine.toFixed(4)),
+        });
+
+        // Collect active constant/pinned pages & all their sections in canonical document order (`section_ord ASC`).
+        const pinnedSet = normalizeRelPathSet(pinnedRelPaths);
+        const unpinnedSet = normalizeRelPathSet(unpinnedRelPaths);
+        const constantPages = allowedPages
+            .filter(page => pinnedSet.has(page.relPath) || (page.isConstant && !unpinnedSet.has(page.relPath)))
+            .sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+        const constantPageIds = new Set();
+        const pinnedHits = [];
+        let pinnedCount = 0;
+        for (const page of constantPages) {
+            constantPageIds.add(page.pageId);
+            const pageSecs = (sectionsByPage.get(page.pageId) ?? [])
+                .slice()
+                .sort((a, b) => a.section_ord - b.section_ord);
+            if (pageSecs.length === 0) continue;
+            pinnedCount += 1;
+            for (const sec of pageSecs) {
+                pinnedHits.push({
+                    section: sec,
+                    page,
+                    isConstant: true,
+                    rrfScore: 0,
+                    rAlias: null,
+                    rFts: null,
+                    rDense: null,
+                    bm25: 0,
+                    cosine: 0,
+                });
+            }
+        }
+        const pinnedTokenEstimate = pinnedHits.length > 0
+            ? estimateTokens(renderPrompt(pinnedHits, []))
+            : 0;
+
         // --- Signal B: SQLite FTS5 Sparse BM25 ---
-        const { expressions: ftsExpressions, individualTerms: ftsIndividualTerms } = extractSearchTerms(cleanQuery);
+        const {
+            expressions: ftsExpressions,
+            individualTerms: ftsIndividualTerms,
+            contentExpressions,
+            contentTerms,
+        } = extractSearchTerms(cleanQuery);
         const ftsQuery = ftsExpressions.join(' OR ');
         const ftsRankBySection = new Map();
         const ftsScoreBySection = new Map();
+        const contentBm25BySection = new Map();
         let topBm25 = 0;
-        let topSectionMatchedTerms = 0;
+        let topContentBm25 = 0;
+        let topSectionContentMatchedTerms = 0;
 
         if (ftsQuery) {
             const ftsRows = this.db.prepare(`
@@ -1334,22 +1430,34 @@ export class ObsidianVaultIndex {
                 const sec = sectionsById.get(row.section_id);
                 if (!sec) continue;
                 let s = Number(row.score) || 0;
-                if (s < 0.5) {
-                    // Discard SQLite FTS5 epsilon-IDF noise (`~1e-6` when term DF >= 50%) on normal/large corpora;
-                    // on small corpora (`< 8` sections), apply positive-IDF BM25+ smoothing with chitchat guard.
-                    if (!isSmallCorpus) continue;
+                if (isSmallCorpus) {
+                    // On small corpora (`< 8` sections), evaluate positive-IDF BM25+ smoothing for ALL rows
+                    // so chitchat-only hits in `N = 3..7` are eliminated cleanly without a `0.5` score cliff.
                     const data = ensureSmallCorpusData();
                     const candidateEntry = data.entryBySecId.get(row.section_id);
-                    const smoothed = computeSmallVaultBm25Plus({
+                    s = computeSmallVaultBm25Plus({
                         activeTerms: data.activeTerms,
                         candidateEntry,
                         corpusEntries: data.corpusEntries,
                         avgBodyLen: data.avgBodyLen,
                     });
-                    s = Math.max(s, smoothed);
                     if (s <= 0) continue;
+                } else if (s < 0.5) {
+                    // Discard SQLite FTS5 epsilon-IDF noise (`~1e-6` when term DF >= 50%) on normal/large corpora.
+                    continue;
                 }
                 scoredFtsRows.push({ sectionId: row.section_id, sec, score: s });
+            }
+
+            let contentMatchedSectionIds = null;
+            if (scoredFtsRows.length > 0 && contentExpressions.length > 0 && contentExpressions.length < ftsExpressions.length) {
+                const contentFtsQuery = contentExpressions.join(' OR ');
+                const contentRows = this.db.prepare(`
+                    SELECT section_id
+                    FROM sections_fts
+                    WHERE sections_fts MATCH ?
+                `).all(contentFtsQuery);
+                contentMatchedSectionIds = new Set(contentRows.map(r => r.section_id));
             }
 
             scoredFtsRows.sort((a, b) => (b.score - a.score) || (a.sec.section_ord - b.sec.section_ord));
@@ -1360,14 +1468,28 @@ export class ObsidianVaultIndex {
                 ftsScoreBySection.set(sectionId, s);
                 ftsRankBySection.set(sectionId, rank++);
 
-                const page = allowedById.get(sec.page_id);
-                const tokenEntry = smallCorpusData?.entryBySecId.get(sectionId) ?? null;
-                const matchedTerms = countTermMatches(ftsIndividualTerms, page, sec, {
-                    isSmallCorpus,
-                    tokenEntry,
-                });
-                if (matchedTerms > topSectionMatchedTerms) {
-                    topSectionMatchedTerms = matchedTerms;
+                let secContentBm25 = 0;
+                if (contentExpressions.length === 0) {
+                    secContentBm25 = 0;
+                } else if (contentExpressions.length === ftsExpressions.length) {
+                    secContentBm25 = s;
+                } else {
+                    secContentBm25 = contentMatchedSectionIds?.has(sectionId) ? s : 0;
+                }
+
+                if (secContentBm25 > 0) {
+                    contentBm25BySection.set(sectionId, secContentBm25);
+                    if (secContentBm25 > topContentBm25) topContentBm25 = secContentBm25;
+
+                    const page = allowedById.get(sec.page_id);
+                    const tokenEntry = smallCorpusData?.entryBySecId.get(sectionId) ?? null;
+                    const contentMatchedTerms = Math.max(1, countTermMatches(contentTerms, page, sec, {
+                        isSmallCorpus: true,
+                        tokenEntry,
+                    }));
+                    if (contentMatchedTerms > topSectionContentMatchedTerms) {
+                        topSectionContentMatchedTerms = contentMatchedTerms;
+                    }
                 }
             }
         }
@@ -1375,6 +1497,7 @@ export class ObsidianVaultIndex {
         // --- Signal C: CPU ONNX Dense Cosine ---
         const denseRankBySection = new Map();
         const denseScoreBySection = new Map();
+        const rawDenseScoreBySection = new Map();
         let topCosine = 0;
         const queryVec = await this.embedder.embedText(cleanQuery);
         if (this._closed || !this.db) {
@@ -1395,6 +1518,7 @@ export class ObsidianVaultIndex {
                 const secVec = bufferToFloat32(sec.embedding_f32);
                 if (!secVec) continue;
                 const cos = cosineDotNormalized(queryVec, secVec);
+                rawDenseScoreBySection.set(sec.section_id, cos);
                 if (cos > topCosine) topCosine = cos;
                 if (cos >= 0.26) {
                     scoredDense.push({ sectionId: sec.section_id, cos });
@@ -1535,32 +1659,69 @@ export class ObsidianVaultIndex {
 
         // --- Zero-Noise Chitchat Gate ---
         const isLexicalMode = this.embedder.mode === 'lexical' || !queryVec;
+        let hasCorroboratedSection = false;
+        if (!isLexicalMode) {
+            for (const [secId, secContentBm25] of contentBm25BySection.entries()) {
+                if (secContentBm25 >= 2.2 && (rawDenseScoreBySection.get(secId) ?? 0) >= 0.22) {
+                    hasCorroboratedSection = true;
+                    break;
+                }
+            }
+        }
         const hasStrongSignal = isLexicalMode
             ? (
                 totalGazetteerHits > 0 ||
-                (topSectionMatchedTerms >= 2 && topBm25 >= 3.5) ||
-                topBm25 >= 6.0
+                (topSectionContentMatchedTerms >= 2 && topContentBm25 >= 3.5) ||
+                topContentBm25 >= 6.0
             )
             : (
                 totalGazetteerHits > 0 ||
                 topCosine >= 0.36 ||
-                (topBm25 >= 2.2 && topCosine >= 0.26)
+                hasCorroboratedSection ||
+                (topContentBm25 >= 5.0 && topCosine >= 0.10) ||
+                topContentBm25 >= 6.0
             );
 
         if (!hasStrongSignal) {
+            if (pinnedHits.length === 0) {
+                return {
+                    injectedPrompt: '',
+                    hits: [],
+                    neighborSummaries: [],
+                    tokenEstimate: 0,
+                    pinnedCount: 0,
+                    pinnedTokenEstimate: 0,
+                    latencyMs: Number((performance.now() - t0).toFixed(2)),
+                    gatedOut: true,
+                    telemetry: {
+                        topBm25: Math.max(0, Number(topBm25.toFixed(3))),
+                        topCosine: Math.max(0, Number(topCosine.toFixed(4))),
+                        gazetteerHits: 0,
+                        effectiveEmbedderMode,
+                        embedderFallbackReason,
+                        pinnedCount: 0,
+                        pinnedTokenEstimate: 0,
+                    },
+                };
+            }
+            const pinnedPrompt = renderPrompt(pinnedHits, []);
             return {
-                injectedPrompt: '',
-                hits: [],
+                injectedPrompt: pinnedPrompt,
+                hits: pinnedHits.map(mapHit),
                 neighborSummaries: [],
-                tokenEstimate: 0,
+                tokenEstimate: pinnedTokenEstimate,
+                pinnedCount,
+                pinnedTokenEstimate,
                 latencyMs: Number((performance.now() - t0).toFixed(2)),
-                gatedOut: true,
+                gatedOut: false,
                 telemetry: {
                     topBm25: Math.max(0, Number(topBm25.toFixed(3))),
                     topCosine: Math.max(0, Number(topCosine.toFixed(4))),
                     gazetteerHits: 0,
                     effectiveEmbedderMode,
                     embedderFallbackReason,
+                    pinnedCount,
+                    pinnedTokenEstimate,
                 },
             };
         }
@@ -1613,12 +1774,6 @@ export class ObsidianVaultIndex {
 
         fused.sort((a, b) => b.rrfScore - a.rrfScore);
 
-        const renderPrompt = (hitsList, neighborsList = []) =>
-            renderFormattedPrompt(hitsList, neighborsList, h => h.page.pageId);
-
-        const trimSingleHitToFit = item =>
-            trimSingleHitToBudget(item, safeBudget, h => h.page.pageId);
-
         // --- Pass 1: Primary Sections (Exact Incremental Budget Check) ---
         const effectiveMaxPrimary = safeBudget > 600
             ? Math.max(safeMaxPrimary, Math.min(12, Math.floor(safeBudget / 280)))
@@ -1626,13 +1781,14 @@ export class ObsidianVaultIndex {
         const reservedHopBudget = safeExpandHops > 0 ? Math.min(90, Math.floor(safeBudget * 0.20)) : 0;
         const primaryCap = Math.max(0, safeBudget - reservedHopBudget);
 
-        const selectedHits = [];
+        const selectedDynamicHits = [];
         const selectedIndices = new Set();
         const perPageSectionCount = new Map();
 
         for (let i = 0; i < fused.length; i++) {
-            if (selectedHits.length >= effectiveMaxPrimary) break;
+            if (selectedDynamicHits.length >= effectiveMaxPrimary) break;
             const item = fused[i];
+            if (constantPageIds.has(item.page.pageId)) continue;
             const isSelfCard = characterMode === 'character' && activeCharPageId && item.page.pageId === activeCharPageId;
             const pageSectionCount = (sectionsByPage.get(item.page.pageId) ?? []).length;
             const maxPerPage = isSelfCard
@@ -1643,17 +1799,17 @@ export class ObsidianVaultIndex {
             const pageCount = perPageSectionCount.get(item.page.pageId) ?? 0;
             if (pageCount >= maxPerPage) continue;
 
-            if (selectedHits.length === 0) {
+            if (selectedDynamicHits.length === 0) {
                 const singleTokens = estimateTokens(renderPrompt([item], []));
-                selectedHits.push(singleTokens > safeBudget ? trimSingleHitToFit(item) : item);
+                selectedDynamicHits.push(singleTokens > safeBudget ? trimSingleHitToFit(item) : item);
                 selectedIndices.add(i);
                 perPageSectionCount.set(item.page.pageId, pageCount + 1);
                 continue;
             }
 
-            const candidateHits = [...selectedHits, item];
+            const candidateHits = [...selectedDynamicHits, item];
             if (estimateTokens(renderPrompt(candidateHits, [])) <= primaryCap) {
-                selectedHits.push(item);
+                selectedDynamicHits.push(item);
                 selectedIndices.add(i);
                 perPageSectionCount.set(item.page.pageId, pageCount + 1);
             } else {
@@ -1661,13 +1817,13 @@ export class ObsidianVaultIndex {
             }
         }
 
-        const selectedPageIds = new Set(selectedHits.map(h => h.page.pageId));
+        const selectedDynamicPageIds = new Set(selectedDynamicHits.map(h => h.page.pageId));
 
         // --- Pass 2: 1-Hop [[wikilink]] Bidirectional Neighbor Expansion ---
         const neighborSummaries = [];
-        if (safeExpandHops > 0 && selectedPageIds.size > 0) {
+        if (safeExpandHops > 0 && selectedDynamicPageIds.size > 0) {
             const neighborCandidates = [];
-            const seenNeighborPages = new Set(selectedPageIds);
+            const seenNeighborPages = new Set([...constantPageIds, ...selectedDynamicPageIds]);
 
             const outStmt = this.db.prepare(
                 'SELECT to_target_key, relation_type FROM page_links WHERE from_page_id = ?',
@@ -1677,7 +1833,7 @@ export class ObsidianVaultIndex {
             );
 
             // 1. Outgoing links from primary matched pages (highest priority!).
-            for (const hit of selectedHits) {
+            for (const hit of selectedDynamicHits) {
                 const outLinks = outStmt.all(hit.page.pageId);
                 for (const l of outLinks) {
                     const targetPage = allowedByLookupKey.get(l.to_target_key);
@@ -1693,7 +1849,7 @@ export class ObsidianVaultIndex {
             }
 
             // 2. Incoming backlinks from allowed pages (secondary priority).
-            for (const hit of selectedHits) {
+            for (const hit of selectedDynamicHits) {
                 const keysToCheck = [...new Set([
                     hit.page.titleKey,
                     normalizeLookupKey(hit.page.relPath),
@@ -1731,7 +1887,7 @@ export class ObsidianVaultIndex {
                     viaTitle: cand.viaTitle,
                     line,
                 };
-                if (estimateTokens(renderPrompt(selectedHits, [...neighborSummaries, candidateSummary])) > safeBudget) {
+                if (estimateTokens(renderPrompt(selectedDynamicHits, [...neighborSummaries, candidateSummary])) > safeBudget) {
                     continue;
                 }
                 neighborSummaries.push(candidateSummary);
@@ -1741,9 +1897,10 @@ export class ObsidianVaultIndex {
 
         // --- Pass 3: Reclaim unused `reservedHopBudget` for remaining primary candidates ---
         for (let i = 0; i < fused.length; i++) {
-            if (selectedHits.length >= effectiveMaxPrimary) break;
+            if (selectedDynamicHits.length >= effectiveMaxPrimary) break;
             if (selectedIndices.has(i)) continue;
             const item = fused[i];
+            if (constantPageIds.has(item.page.pageId)) continue;
             const isSelfCard = characterMode === 'character' && activeCharPageId && item.page.pageId === activeCharPageId;
             const pageSectionCount = (sectionsByPage.get(item.page.pageId) ?? []).length;
             const maxPerPage = isSelfCard
@@ -1754,35 +1911,29 @@ export class ObsidianVaultIndex {
             const pageCount = perPageSectionCount.get(item.page.pageId) ?? 0;
             if (pageCount >= maxPerPage) continue;
 
-            const candidateHits = [...selectedHits, item];
+            const candidateHits = [...selectedDynamicHits, item];
             if (estimateTokens(renderPrompt(candidateHits, neighborSummaries)) <= safeBudget) {
-                selectedHits.push(item);
+                selectedDynamicHits.push(item);
                 selectedIndices.add(i);
                 perPageSectionCount.set(item.page.pageId, pageCount + 1);
             }
         }
 
-        const injectedPrompt = clampPromptToBudget(renderPrompt(selectedHits, neighborSummaries), safeBudget);
+        const combinedHits = [...pinnedHits, ...selectedDynamicHits];
+        const injectedPrompt = pinnedHits.length > 0
+            ? renderPrompt(combinedHits, neighborSummaries)
+            : clampPromptToBudget(renderPrompt(selectedDynamicHits, neighborSummaries), safeBudget);
         const finalTokens = estimateTokens(injectedPrompt);
-        const gatedOut = selectedHits.length === 0;
+        const gatedOut = combinedHits.length === 0;
 
         return {
             injectedPrompt,
             tokenEstimate: finalTokens,
+            pinnedCount,
+            pinnedTokenEstimate,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
             gatedOut,
-            hits: selectedHits.map(h => ({
-                sectionId: h.section.section_id,
-                pageId: h.page.pageId,
-                title: h.page.title,
-                headingPath: h.section.heading_path,
-                rrfScore: Number(h.rrfScore.toFixed(5)),
-                rAlias: h.rAlias,
-                rFts: h.rFts,
-                rDense: h.rDense,
-                bm25: Number(h.bm25.toFixed(3)),
-                cosine: Number(h.cosine.toFixed(4)),
-            })),
+            hits: combinedHits.map(mapHit),
             neighborSummaries,
             telemetry: {
                 topBm25: Math.max(0, Number(topBm25.toFixed(3))),
@@ -1790,6 +1941,8 @@ export class ObsidianVaultIndex {
                 gazetteerHits: gatedOut ? 0 : totalGazetteerHits,
                 effectiveEmbedderMode,
                 embedderFallbackReason,
+                pinnedCount,
+                pinnedTokenEstimate,
             },
         };
     }
@@ -1847,7 +2000,9 @@ export async function queryVaultsUnified({
             tier: entry.tier,
             vaultId: String(entry.vaultId ?? ''),
             index: entry.index,
-            disabledSet: normalizeDisabledRelPaths(entry.disabledRelPaths ?? null),
+            disabledSet: normalizeRelPathSet(entry.disabledRelPaths ?? null),
+            pinnedSet: normalizeRelPathSet(entry.pinnedRelPaths ?? null),
+            unpinnedSet: normalizeRelPathSet(entry.unpinnedRelPaths ?? null),
         });
     }
 
@@ -1860,6 +2015,8 @@ export async function queryVaultsUnified({
             hits: [],
             neighborSummaries: [],
             tokenEstimate: 0,
+            pinnedCount: 0,
+            pinnedTokenEstimate: 0,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
             gatedOut: true,
             telemetry: {
@@ -1868,6 +2025,8 @@ export async function queryVaultsUnified({
                 gazetteerHits: 0,
                 effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
                 embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
+                pinnedCount: 0,
+                pinnedTokenEstimate: 0,
             },
         };
     }
@@ -2024,6 +2183,8 @@ export async function queryVaultsUnified({
             hits: [],
             neighborSummaries: [],
             tokenEstimate: 0,
+            pinnedCount: 0,
+            pinnedTokenEstimate: 0,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
             gatedOut: true,
             telemetry: {
@@ -2032,6 +2193,8 @@ export async function queryVaultsUnified({
                 gazetteerHits: 0,
                 effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
                 embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
+                pinnedCount: 0,
+                pinnedTokenEstimate: 0,
             },
         };
     }
@@ -2096,13 +2259,79 @@ export async function queryVaultsUnified({
 
     const totalAllowedPages = allAllowedPageRecs.length;
 
+    const renderPrompt = (hitsList, neighborsList = []) =>
+        renderFormattedPrompt(hitsList, neighborsList, h => h.qPageId);
+
+    const trimSingleHitToFit = item =>
+        trimSingleHitToBudget(item, safeBudget, h => h.qPageId);
+
+    const mapHit = h => ({
+        sectionId: h.section.section_id,
+        pageId: h.page.pageId,
+        title: h.page.title,
+        headingPath: h.section.heading_path,
+        isConstant: Boolean(h.isConstant),
+        rrfScore: Number(h.rrfScore.toFixed(5)),
+        rAlias: h.rAlias,
+        rFts: h.rFts,
+        rDense: h.rDense,
+        bm25: Number(h.bm25.toFixed(3)),
+        cosine: Number(h.cosine.toFixed(4)),
+        tier: h.tierEntry.tier,
+        vaultId: h.tierEntry.vaultId,
+    });
+
+    // Collect active constant/pinned pages & all their sections in canonical document order (`section_ord ASC`).
+    const constantPageRecs = allAllowedPageRecs
+        .filter(rec => rec.tierEntry.pinnedSet.has(rec.page.relPath) || (rec.page.isConstant && !rec.tierEntry.unpinnedSet.has(rec.page.relPath)))
+        .sort((a, b) => (a.tIdx - b.tIdx) || a.page.relPath.localeCompare(b.page.relPath));
+
+    const constantQPageIds = new Set();
+    const pinnedHits = [];
+    let pinnedCount = 0;
+    for (const pageRec of constantPageRecs) {
+        constantQPageIds.add(pageRec.qPageId);
+        const pageSecs = (sectionsByPage.get(pageRec.qPageId) ?? [])
+            .slice()
+            .sort((a, b) => a.sec.section_ord - b.sec.section_ord);
+        if (pageSecs.length === 0) continue;
+        pinnedCount += 1;
+        for (const secRec of pageSecs) {
+            pinnedHits.push({
+                qSecId: secRec.qSecId,
+                qPageId: secRec.qPageId,
+                tIdx: secRec.tIdx,
+                tierEntry: secRec.tierEntry,
+                section: secRec.sec,
+                page: secRec.page,
+                isConstant: true,
+                rrfScore: 0,
+                rAlias: null,
+                rFts: null,
+                rDense: null,
+                bm25: 0,
+                cosine: 0,
+            });
+        }
+    }
+    const pinnedTokenEstimate = pinnedHits.length > 0
+        ? estimateTokens(renderPrompt(pinnedHits, []))
+        : 0;
+
     // --- Signal B: Pooled SQLite FTS5 Sparse BM25 ---
-    const { expressions: ftsExpressions, individualTerms: ftsIndividualTerms } = extractSearchTerms(cleanQuery);
+    const {
+        expressions: ftsExpressions,
+        individualTerms: ftsIndividualTerms,
+        contentExpressions,
+        contentTerms,
+    } = extractSearchTerms(cleanQuery);
     const ftsQuery = ftsExpressions.join(' OR ');
     const ftsRankBySection = new Map();
     const ftsScoreBySection = new Map();
+    const contentBm25BySection = new Map();
     let topBm25 = 0;
-    let topSectionMatchedTerms = 0;
+    let topContentBm25 = 0;
+    let topSectionContentMatchedTerms = 0;
 
     if (ftsQuery) {
         const pooledFts = [];
@@ -2140,36 +2369,68 @@ export async function queryVaultsUnified({
                 const secRec = sectionsById.get(qSecId);
                 if (!secRec) continue;
                 let s = Number(row.score) || 0;
-                if (s < 0.5) {
-                    if (!isSmallTier) continue;
+                if (isSmallTier) {
                     const data = getSmallTierData(ts.tIdx, tierSections);
                     const candidateEntry = data.entryByQSecId.get(qSecId);
-                    const smoothed = computeSmallVaultBm25Plus({
+                    s = computeSmallVaultBm25Plus({
                         activeTerms: data.activeTerms,
                         candidateEntry,
                         corpusEntries: data.corpusEntries,
                         avgBodyLen: data.avgBodyLen,
                     });
-                    s = Math.max(s, smoothed);
                     if (s <= 0) continue;
+                } else if (s < 0.5) {
+                    continue;
                 }
-                pooledFts.push({ qSecId, secRec, score: s, tIdx: ts.tIdx, isSmallTier });
+                pooledFts.push({ qSecId, rawSectionId: row.section_id, secRec, score: s, tIdx: ts.tIdx, isSmallTier });
             }
         }
         pooledFts.sort((a, b) => (b.score - a.score) || (a.tIdx - b.tIdx));
-        pooledFts.slice(0, 40).forEach((item, idx) => {
+        const topPooledFts = pooledFts.slice(0, 40);
+
+        const contentMatchedByTier = new Map();
+        if (topPooledFts.length > 0 && contentExpressions.length > 0 && contentExpressions.length < ftsExpressions.length) {
+            const contentFtsQuery = contentExpressions.join(' OR ');
+            const activeTierIndices = new Set(topPooledFts.map(item => item.tIdx));
+            for (const tIdx of activeTierIndices) {
+                const ts = tierStates[tIdx];
+                const contentRows = ts.tierEntry.index.db.prepare(`
+                    SELECT section_id
+                    FROM sections_fts
+                    WHERE sections_fts MATCH ?
+                `).all(contentFtsQuery);
+                contentMatchedByTier.set(tIdx, new Set(contentRows.map(r => r.section_id)));
+            }
+        }
+
+        topPooledFts.forEach((item, idx) => {
             if (item.score > topBm25) topBm25 = item.score;
             ftsScoreBySection.set(item.qSecId, item.score);
             ftsRankBySection.set(item.qSecId, idx + 1);
 
-            const { page, sec } = item.secRec;
-            const tokenEntry = smallTierDataByIdx.get(item.tIdx)?.entryByQSecId.get(item.qSecId) ?? null;
-            const matchedTerms = countTermMatches(ftsIndividualTerms, page, sec, {
-                isSmallCorpus: item.isSmallTier,
-                tokenEntry,
-            });
-            if (matchedTerms > topSectionMatchedTerms) {
-                topSectionMatchedTerms = matchedTerms;
+            let secContentBm25 = 0;
+            if (contentExpressions.length === 0) {
+                secContentBm25 = 0;
+            } else if (contentExpressions.length === ftsExpressions.length) {
+                secContentBm25 = item.score;
+            } else {
+                const matchedSet = contentMatchedByTier.get(item.tIdx);
+                secContentBm25 = matchedSet?.has(item.rawSectionId) ? item.score : 0;
+            }
+
+            if (secContentBm25 > 0) {
+                contentBm25BySection.set(item.qSecId, secContentBm25);
+                if (secContentBm25 > topContentBm25) topContentBm25 = secContentBm25;
+
+                const { page, sec } = item.secRec;
+                const tokenEntry = smallTierDataByIdx.get(item.tIdx)?.entryByQSecId.get(item.qSecId) ?? null;
+                const contentMatchedTerms = Math.max(1, countTermMatches(contentTerms, page, sec, {
+                    isSmallCorpus: true,
+                    tokenEntry,
+                }));
+                if (contentMatchedTerms > topSectionContentMatchedTerms) {
+                    topSectionContentMatchedTerms = contentMatchedTerms;
+                }
             }
         });
     }
@@ -2177,6 +2438,7 @@ export async function queryVaultsUnified({
     // --- Signal C: Per-Embedder Cached CPU ONNX Dense Cosine ---
     const denseRankBySection = new Map();
     const denseScoreBySection = new Map();
+    const rawDenseScoreBySection = new Map();
     let topCosine = 0;
     let anyQueryVec = false;
     const queryVecByEmbedderId = new Map();
@@ -2205,6 +2467,7 @@ export async function queryVaultsUnified({
             const secVec = bufferToFloat32(secRec.sec.embedding_f32);
             if (!secVec) continue;
             const cos = cosineDotNormalized(queryVec, secVec);
+            rawDenseScoreBySection.set(secRec.qSecId, cos);
             if (cos > topCosine) topCosine = cos;
             if (cos >= 0.26) {
                 scoredDense.push({ qSecId: secRec.qSecId, cos, tIdx: ts.tIdx });
@@ -2356,32 +2619,69 @@ export async function queryVaultsUnified({
     const totalGazetteerHits = gazetteerMatchedPages.length + gazetteerMatchedHeadingGroups.length;
 
     // --- Zero-Noise Chitchat Gate ---
+    let hasCorroboratedSection = false;
+    if (!isLexicalMode) {
+        for (const [secId, secContentBm25] of contentBm25BySection.entries()) {
+            if (secContentBm25 >= 2.2 && (rawDenseScoreBySection.get(secId) ?? 0) >= 0.22) {
+                hasCorroboratedSection = true;
+                break;
+            }
+        }
+    }
     const hasStrongSignal = isLexicalMode
         ? (
             totalGazetteerHits > 0 ||
-            (topSectionMatchedTerms >= 2 && topBm25 >= 3.5) ||
-            topBm25 >= 6.0
+            (topSectionContentMatchedTerms >= 2 && topContentBm25 >= 3.5) ||
+            topContentBm25 >= 6.0
         )
         : (
             totalGazetteerHits > 0 ||
             topCosine >= 0.36 ||
-            (topBm25 >= 2.2 && topCosine >= 0.26)
+            hasCorroboratedSection ||
+            (topContentBm25 >= 5.0 && topCosine >= 0.10) ||
+            topContentBm25 >= 6.0
         );
 
     if (!hasStrongSignal) {
+        if (pinnedHits.length === 0) {
+            return {
+                injectedPrompt: '',
+                hits: [],
+                neighborSummaries: [],
+                tokenEstimate: 0,
+                pinnedCount: 0,
+                pinnedTokenEstimate: 0,
+                latencyMs: Number((performance.now() - t0).toFixed(2)),
+                gatedOut: true,
+                telemetry: {
+                    topBm25: Math.max(0, Number(topBm25.toFixed(3))),
+                    topCosine: Math.max(0, Number(topCosine.toFixed(4))),
+                    gazetteerHits: 0,
+                    effectiveEmbedderMode,
+                    embedderFallbackReason,
+                    pinnedCount: 0,
+                    pinnedTokenEstimate: 0,
+                },
+            };
+        }
+        const pinnedPrompt = renderPrompt(pinnedHits, []);
         return {
-            injectedPrompt: '',
-            hits: [],
+            injectedPrompt: pinnedPrompt,
+            hits: pinnedHits.map(mapHit),
             neighborSummaries: [],
-            tokenEstimate: 0,
+            tokenEstimate: pinnedTokenEstimate,
+            pinnedCount,
+            pinnedTokenEstimate,
             latencyMs: Number((performance.now() - t0).toFixed(2)),
-            gatedOut: true,
+            gatedOut: false,
             telemetry: {
                 topBm25: Math.max(0, Number(topBm25.toFixed(3))),
                 topCosine: Math.max(0, Number(topCosine.toFixed(4))),
                 gazetteerHits: 0,
                 effectiveEmbedderMode,
                 embedderFallbackReason,
+                pinnedCount,
+                pinnedTokenEstimate,
             },
         };
     }
@@ -2435,12 +2735,6 @@ export async function queryVaultsUnified({
 
     fused.sort((a, b) => (b.rrfScore - a.rrfScore) || (a.tIdx - b.tIdx));
 
-    const renderPrompt = (hitsList, neighborsList = []) =>
-        renderFormattedPrompt(hitsList, neighborsList, h => h.qPageId);
-
-    const trimSingleHitToFit = item =>
-        trimSingleHitToBudget(item, safeBudget, h => h.qPageId);
-
     // --- Pass 1: Primary Sections (Single Shared Token Budget) ---
     const effectiveMaxPrimary = safeBudget > 600
         ? Math.max(safeMaxPrimary, Math.min(12, Math.floor(safeBudget / 280)))
@@ -2448,13 +2742,14 @@ export async function queryVaultsUnified({
     const reservedHopBudget = safeExpandHops > 0 ? Math.min(90, Math.floor(safeBudget * 0.20)) : 0;
     const primaryCap = Math.max(0, safeBudget - reservedHopBudget);
 
-    const selectedHits = [];
+    const selectedDynamicHits = [];
     const selectedIndices = new Set();
     const perPageSectionCount = new Map();
 
     for (let i = 0; i < fused.length; i++) {
-        if (selectedHits.length >= effectiveMaxPrimary) break;
+        if (selectedDynamicHits.length >= effectiveMaxPrimary) break;
         const item = fused[i];
+        if (constantQPageIds.has(item.qPageId)) continue;
         const isSelfCard = characterMode === 'character' && activeCharQPageIds.has(item.qPageId);
         const pageSectionCount = (sectionsByPage.get(item.qPageId) ?? []).length;
         const maxPerPage = isSelfCard
@@ -2465,17 +2760,17 @@ export async function queryVaultsUnified({
         const pageCount = perPageSectionCount.get(item.qPageId) ?? 0;
         if (pageCount >= maxPerPage) continue;
 
-        if (selectedHits.length === 0) {
+        if (selectedDynamicHits.length === 0) {
             const singleTokens = estimateTokens(renderPrompt([item], []));
-            selectedHits.push(singleTokens > safeBudget ? trimSingleHitToFit(item) : item);
+            selectedDynamicHits.push(singleTokens > safeBudget ? trimSingleHitToFit(item) : item);
             selectedIndices.add(i);
             perPageSectionCount.set(item.qPageId, pageCount + 1);
             continue;
         }
 
-        const candidateHits = [...selectedHits, item];
+        const candidateHits = [...selectedDynamicHits, item];
         if (estimateTokens(renderPrompt(candidateHits, [])) <= primaryCap) {
-            selectedHits.push(item);
+            selectedDynamicHits.push(item);
             selectedIndices.add(i);
             perPageSectionCount.set(item.qPageId, pageCount + 1);
         } else {
@@ -2483,13 +2778,13 @@ export async function queryVaultsUnified({
         }
     }
 
-    const selectedPageIds = new Set(selectedHits.map(h => h.qPageId));
+    const selectedDynamicPageIds = new Set(selectedDynamicHits.map(h => h.qPageId));
 
     // --- Pass 2: Cross-Tier 1-Hop [[wikilink]] Bidirectional Neighbor Expansion ---
     const neighborSummaries = [];
-    if (safeExpandHops > 0 && selectedPageIds.size > 0) {
+    if (safeExpandHops > 0 && selectedDynamicPageIds.size > 0) {
         const neighborCandidates = [];
-        const seenNeighborPages = new Set(selectedPageIds);
+        const seenNeighborPages = new Set([...constantQPageIds, ...selectedDynamicPageIds]);
 
         const outStmts = tierStates.map(ts =>
             ts.tierEntry.index.db.prepare('SELECT to_target_key, relation_type FROM page_links WHERE from_page_id = ?'),
@@ -2499,7 +2794,7 @@ export async function queryVaultsUnified({
         );
 
         // 1. Outgoing links from primary matched pages (highest priority).
-        for (const hit of selectedHits) {
+        for (const hit of selectedDynamicHits) {
             const outLinks = outStmts[hit.tIdx].all(hit.page.pageId);
             for (const l of outLinks) {
                 const targetPageRec = unifiedByLookupKey.get(l.to_target_key);
@@ -2515,7 +2810,7 @@ export async function queryVaultsUnified({
         }
 
         // 2. Incoming backlinks across all active tiers (secondary priority).
-        for (const hit of selectedHits) {
+        for (const hit of selectedDynamicHits) {
             const keysToCheck = [...new Set([
                 hit.page.titleKey,
                 normalizeLookupKey(hit.page.relPath),
@@ -2559,7 +2854,7 @@ export async function queryVaultsUnified({
                 tier: tierEntry.tier,
                 vaultId: tierEntry.vaultId,
             };
-            if (estimateTokens(renderPrompt(selectedHits, [...neighborSummaries, candidateSummary])) > safeBudget) {
+            if (estimateTokens(renderPrompt(selectedDynamicHits, [...neighborSummaries, candidateSummary])) > safeBudget) {
                 continue;
             }
             neighborSummaries.push(candidateSummary);
@@ -2569,9 +2864,10 @@ export async function queryVaultsUnified({
 
     // --- Pass 3: Reclaim unused `reservedHopBudget` for remaining primary candidates ---
     for (let i = 0; i < fused.length; i++) {
-        if (selectedHits.length >= effectiveMaxPrimary) break;
+        if (selectedDynamicHits.length >= effectiveMaxPrimary) break;
         if (selectedIndices.has(i)) continue;
         const item = fused[i];
+        if (constantQPageIds.has(item.qPageId)) continue;
         const isSelfCard = characterMode === 'character' && activeCharQPageIds.has(item.qPageId);
         const pageSectionCount = (sectionsByPage.get(item.qPageId) ?? []).length;
         const maxPerPage = isSelfCard
@@ -2582,37 +2878,29 @@ export async function queryVaultsUnified({
         const pageCount = perPageSectionCount.get(item.qPageId) ?? 0;
         if (pageCount >= maxPerPage) continue;
 
-        const candidateHits = [...selectedHits, item];
+        const candidateHits = [...selectedDynamicHits, item];
         if (estimateTokens(renderPrompt(candidateHits, neighborSummaries)) <= safeBudget) {
-            selectedHits.push(item);
+            selectedDynamicHits.push(item);
             selectedIndices.add(i);
             perPageSectionCount.set(item.qPageId, pageCount + 1);
         }
     }
 
-    const injectedPrompt = clampPromptToBudget(renderPrompt(selectedHits, neighborSummaries), safeBudget);
+    const combinedHits = [...pinnedHits, ...selectedDynamicHits];
+    const injectedPrompt = pinnedHits.length > 0
+        ? renderPrompt(combinedHits, neighborSummaries)
+        : clampPromptToBudget(renderPrompt(selectedDynamicHits, neighborSummaries), safeBudget);
     const finalTokens = estimateTokens(injectedPrompt);
-    const gatedOut = selectedHits.length === 0;
+    const gatedOut = combinedHits.length === 0;
 
     return {
         injectedPrompt,
         tokenEstimate: finalTokens,
+        pinnedCount,
+        pinnedTokenEstimate,
         latencyMs: Number((performance.now() - t0).toFixed(2)),
         gatedOut,
-        hits: selectedHits.map(h => ({
-            sectionId: h.section.section_id,
-            pageId: h.page.pageId,
-            title: h.page.title,
-            headingPath: h.section.heading_path,
-            rrfScore: Number(h.rrfScore.toFixed(5)),
-            rAlias: h.rAlias,
-            rFts: h.rFts,
-            rDense: h.rDense,
-            bm25: Number(h.bm25.toFixed(3)),
-            cosine: Number(h.cosine.toFixed(4)),
-            tier: h.tierEntry.tier,
-            vaultId: h.tierEntry.vaultId,
-        })),
+        hits: combinedHits.map(mapHit),
         neighborSummaries,
         telemetry: {
             topBm25: Math.max(0, Number(topBm25.toFixed(3))),
@@ -2620,6 +2908,8 @@ export async function queryVaultsUnified({
             gazetteerHits: gatedOut ? 0 : totalGazetteerHits,
             effectiveEmbedderMode,
             embedderFallbackReason,
+            pinnedCount,
+            pinnedTokenEstimate,
         },
     };
 }

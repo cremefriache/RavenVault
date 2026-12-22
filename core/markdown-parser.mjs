@@ -445,7 +445,7 @@ export function extractLinksFromNote(frontmatter = {}, body = '') {
         });
     };
 
-    const reservedMetaKeys = new Set(['id', 'title', 'type', 'aliases', 'alias', 'tags', 'tag', 'visibility', 'known_by', 'knownby', 'witnesses', 'summary', 'rag', 'enabled', 'draft']);
+    const reservedMetaKeys = new Set(['id', 'title', 'type', 'aliases', 'alias', 'tags', 'tag', 'visibility', 'known_by', 'knownby', 'witnesses', 'summary', 'rag', 'enabled', 'draft', 'constant', 'always', 'pinned']);
     for (const [key, val] of Object.entries(frontmatter ?? {})) {
         if (reservedMetaKeys.has(key.toLowerCase())) continue;
         const values = Array.isArray(val) ? val : [val];
@@ -630,6 +630,16 @@ function parseOptionalBooleanFlag(value) {
     return undefined;
 }
 
+const BOLD_HEADING_RE = /^\*\*([^*\n]{2,70})\*\*:?\s*$/;
+
+function parseBoldHeadingCandidate(line) {
+    const match = line.match(BOLD_HEADING_RE);
+    if (!match) return null;
+    const candidate = match[1].replace(/:\s*$/, '').trim();
+    if (candidate.length < 2 || /[.!?]$/.test(candidate)) return null;
+    return candidate;
+}
+
 /**
  * Parses a single Obsidian `.md` file into a canonical page record, contextualized
  * sections, and outgoing `[[wikilink]]` edges.
@@ -679,6 +689,12 @@ export function parseMarkdownNote({
     const draftFlag = parseOptionalBooleanFlag(frontmatter.draft);
     const ragEnabled = !(ragFlag === false || enabledFlag === false || draftFlag === true);
 
+    const constantFlag =
+        parseOptionalBooleanFlag(frontmatter.constant) ??
+        parseOptionalBooleanFlag(frontmatter.always) ??
+        parseOptionalBooleanFlag(frontmatter.pinned);
+    const constant = Boolean(constantFlag === true);
+
     // Parse hierarchical headings (# .. ####) outside fenced code blocks.
     const lines = body.split('\n');
     const rawSections = [];
@@ -710,7 +726,8 @@ export function parseMarkdownNote({
         });
     };
 
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
         if (!inFence) {
             const opened = parseFenceOpen(line);
             if (opened) {
@@ -739,8 +756,41 @@ export function parseMarkdownNote({
                 while (headingStack.length > 0 && headingStack[headingStack.length - 1].level >= level) {
                     headingStack.pop();
                 }
-                headingStack.push({ level, text: headingText });
+                headingStack.push({ level, text: headingText, isImplicit: false });
                 continue;
+            }
+
+            if (i === 0 || lines[i - 1].trim() === '') {
+                const boldCandidate = parseBoldHeadingCandidate(line);
+                if (boldCandidate !== null) {
+                    let hasFollowingProse = false;
+                    for (let j = i + 1; j < lines.length; j++) {
+                        const nextLine = lines[j];
+                        if (nextLine.trim() === '') continue;
+                        if (
+                            /^(#{1,4})\s+/.test(nextLine) ||
+                            /^\s*---+\s*$/.test(nextLine) ||
+                            parseBoldHeadingCandidate(nextLine) !== null
+                        ) {
+                            break;
+                        }
+                        hasFollowingProse = true;
+                        break;
+                    }
+                    if (hasFollowingProse) {
+                        flushSection();
+                        while (headingStack.length > 0 && headingStack[headingStack.length - 1].isImplicit) {
+                            headingStack.pop();
+                        }
+                        const activeMdLevel = headingStack.length > 0 ? headingStack[headingStack.length - 1].level : 0;
+                        const implicitLevel = activeMdLevel === 0 ? 2 : Math.min(4, activeMdLevel + 1);
+                        while (headingStack.length > 0 && headingStack[headingStack.length - 1].level >= implicitLevel) {
+                            headingStack.pop();
+                        }
+                        headingStack.push({ level: implicitLevel, text: boldCandidate, isImplicit: true });
+                        continue;
+                    }
+                }
             }
         }
         currentBuf.push(line);
@@ -802,6 +852,7 @@ export function parseMarkdownNote({
         visibility,
         knownBy,
         ragEnabled,
+        constant,
         leadSummary,
         sections,
         links,

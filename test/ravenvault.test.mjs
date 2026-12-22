@@ -13,9 +13,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { bufferToFloat32, createVaultEmbedder, float32ToBuffer } from '../core/embedder.mjs';
+import { planWikiCompilation } from '../core/doc-compiler.mjs';
 import { convertLorebookToMarkdownNotes } from '../core/lorebook-converter.mjs';
 import { estimateTokens, parseMarkdownNote, slugifyId } from '../core/markdown-parser.mjs';
 import { buildSafeFts5Query, escapeStMacros, ObsidianVaultIndex, queryVaultsUnified } from '../core/vault-index.mjs';
+import * as molecules from '../molecules.js';
 import serverPlugin from '../server-plugin/index.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -87,6 +89,27 @@ describe('RavenVault Core Parser, Lorebook Converter & Macro Safety', () => {
         assert.equal(escaped.includes('<USER>'), false);
         assert.equal(escaped.includes('<|im_end|>'), false);
         assert.ok(buildSafeFts5Query('Form-7B writ').includes('"form 7b"'));
+
+        // Standalone **Bold** headings split as flat peer sections and molecules tolerate null/headless doc
+        const boldParsed = parseMarkdownNote({
+            relPath: 'edan.md',
+            content: '**Buildings**\nRoman colonnades and nice taverns.\n\n**Grey-Beard**\nRetired mountain adventurer.\n',
+        });
+        assert.deepEqual(
+            boldParsed.sections.map(s => s.headingPath),
+            ['edan > Buildings', 'edan > Grey-Beard'],
+        );
+        assert.equal(molecules.createButton(null, { label: 'Headless' }), null);
+
+        // Resilient compiler JSON extraction handles category-bucketed maps & token-truncated arrays
+        const planned = planWikiCompilation({
+            chunks: ['c1', 'c2'],
+            rawChunkReplies: [
+                '{"characters":[{"name":"Grey-Beard","description":"Mentor."}]}',
+                '[{"title":"Edan","type":"location","summary":"Roman towns."},{"title":"Trunc',
+            ],
+        });
+        assert.deepEqual(planned.allTitles, ['Grey-Beard', 'Edan']);
     });
 });
 
