@@ -1,6 +1,6 @@
 {
   "name": "sillytavern-ravenvault",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "private": true,
   "license": "AGPL-3.0",
   "author": "cremefriache",
@@ -9,7 +9,7 @@
   "engines": {
     "node": ">=22.5.0"
   },
-  "description": "RavenVault — Passive Obsidian Markdown Wiki-RAG (Gazetteer + node:sqlite FTS5 BM25 + CPU ONNX + 1-Hop Wikilinks) for SillyTavern 1.20.1+",
+  "description": "RavenVault — Passive Markdown Wiki-RAG (Gazetteer + node:sqlite FTS5 BM25 + CPU ONNX + 1-Hop Wikilinks) for SillyTavern 1.20.1+",
   "repository": {
     "type": "git",
     "url": "https://github.com/cremefriache/RavenVault.git"
@@ -17,6 +17,7 @@
   "scripts": {
     "check": "node tools/verify-public-export.mjs",
     "test": "node --test test/*.test.mjs",
-    "vault:cli": "node tools/vault-cli.mjs"
+    "vault:cli": "node tools/vault-cli.mjs",
+    "vault:mcp": "node tools/vault-mcp.mjs"
   }
 }

@@ -1,5 +1,5 @@
 /**
- * SillyTavern `1.20.1` UI Extension: Passive Obsidian Vault Wiki-RAG (`v1.3.3`).
+ * SillyTavern `1.20.1` UI Extension: Passive Markdown Vault Wiki-RAG (`v1.4.0`).
  *
  * Served from `/scripts/extensions/third-party/st-vault-rag/index.js` and paired with
  * the `st-vault-rag` Server Plugin (`/api/plugins/st-vault-rag/*`).
@@ -22,22 +22,25 @@ import { getFileText } from '../../../utils.js';
 import { SlashCommand } from '../../../slash-commands/SlashCommand.js';
 import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.js';
 import {
-    createBadge,
+    composeMarkdownNoteClient,
     createButton,
     createCompilerSection,
-    createConfirmBar,
     createEmptyStateCard,
     createImportToolbar,
     createNoteRow,
     createOnboardingCard,
     createRetrievalPreview,
     createStatusLine,
+    createVaultManagerWorkspace,
     createWalkthroughView,
+    extractHeadingOutlineClient,
     getNotePinTooltip,
+    inspectMarkdownNoteClient,
 } from './molecules.js';
 
 export const EXTENSION_NAME = 'st_vault_rag';
 export const EXTENSION_PROMPT_KEY = 'st_vault_rag';
+export const EXTENSION_VERSION = '1.4.0';
 const PLUGIN_BASE = '/api/plugins/st-vault-rag';
 
 const IN_CHAT_POSITION = extension_prompt_types?.IN_CHAT ?? 1;
@@ -51,7 +54,258 @@ const ALLOWED_SCOPES = new Set(['all', 'global', 'character', 'group', 'chat']);
 const ALLOWED_SELECT_SCOPES = new Set(['global', 'character', 'group', 'chat']);
 const ALLOWED_RETURN_MODES = new Set(['prompt', 'json', 'paths']);
 const ALLOWED_COMPILER_SOURCES = new Set(['st_active', 'custom']);
+const ALLOWED_MODAL_EDITOR_MODES = new Set(['read', 'edit', 'raw']);
+const AGENT_TOOL_NAMES = Object.freeze(['vault_search', 'vault_read_page', 'vault_neighbors']);
+const ALLOWED_NEIGHBOR_DIRECTIONS = new Set(['both', 'outgoing', 'backlinks']);
+const ALLOWED_MODAL_SORT_ORDERS = new Set([
+    'smart',
+    'title_asc',
+    'title_desc',
+    'path_asc',
+    'updated_desc',
+    'pinned_first',
+    'tokens_desc',
+    'tokens_asc',
+]);
 const NEW_NOTE_TEMPLATE = '---\ntitle: ""\ntype: lore\nvisibility: public\n---\n\n';
+
+const CANONICAL_NOTE_CATEGORIES = Object.freeze([
+    ['character', 'Characters'],
+    ['location', 'Locations'],
+    ['faction', 'Factions'],
+    ['item', 'Items'],
+    ['event', 'Events'],
+    ['lore', 'Lore'],
+    ['note', 'General Notes'],
+]);
+
+const ENTITY_TYPE_TO_CATEGORY = Object.freeze({
+    character: 'character',
+    characters: 'character',
+    person: 'character',
+    people: 'character',
+    npc: 'character',
+    npcs: 'character',
+    location: 'location',
+    locations: 'location',
+    place: 'location',
+    places: 'location',
+    region: 'location',
+    city: 'location',
+    faction: 'faction',
+    factions: 'faction',
+    organization: 'faction',
+    organizations: 'faction',
+    guild: 'faction',
+    guilds: 'faction',
+    group: 'faction',
+    item: 'item',
+    items: 'item',
+    artifact: 'item',
+    artifacts: 'item',
+    object: 'item',
+    weapon: 'item',
+    event: 'event',
+    events: 'event',
+    history: 'event',
+    timeline: 'event',
+    lore: 'lore',
+    lorebook: 'lore',
+    law: 'lore',
+    laws: 'lore',
+    concept: 'lore',
+    concepts: 'lore',
+    rule: 'lore',
+    rules: 'lore',
+    world: 'lore',
+});
+
+export function classifyNoteCategory(note) {
+    const rawType = String(note?.entity_type ?? note?.entityType ?? '').trim().toLowerCase();
+    const relPath = String(note?.rel_path ?? note?.relPath ?? '').replace(/\\/g, '/').trim();
+    const folderSegments = relPath
+        .split('/')
+        .slice(0, -1)
+        .map(seg => seg.trim().toLowerCase())
+        .filter(seg => seg && seg !== 'wiki');
+
+    if (rawType && rawType !== 'note') {
+        const mapped = ENTITY_TYPE_TO_CATEGORY[rawType];
+        if (mapped) {
+            const found = CANONICAL_NOTE_CATEGORIES.find(([k]) => k === mapped);
+            return { key: mapped, label: found ? found[1] : mapped };
+        }
+        return {
+            key: `type:${rawType}`,
+            label: rawType.charAt(0).toUpperCase() + rawType.slice(1),
+        };
+    }
+
+    for (const seg of folderSegments) {
+        const mapped = ENTITY_TYPE_TO_CATEGORY[seg];
+        if (mapped) {
+            const found = CANONICAL_NOTE_CATEGORIES.find(([k]) => k === mapped);
+            return { key: mapped, label: found ? found[1] : mapped };
+        }
+    }
+
+    if (folderSegments.length > 0) {
+        const topFolder = folderSegments[0];
+        return {
+            key: `folder:${topFolder}`,
+            label: `Folder: ${topFolder}`,
+        };
+    }
+
+    return { key: 'note', label: 'General Notes' };
+}
+
+function naturalCompare(a, b) {
+    return String(a ?? '').localeCompare(String(b ?? ''), undefined, {
+        numeric: true,
+        sensitivity: 'base',
+    });
+}
+
+export function filterAndSortVaultNotes(
+    notes,
+    {
+        query = '',
+        typeFilter = 'all',
+        stateFilter = 'all',
+        sortOrder = 'smart',
+        bodyMatches = null,
+    } = {},
+) {
+    const list = Array.isArray(notes) ? notes : [];
+    const q = String(query ?? '').trim().toLowerCase();
+    const normalizedType = String(typeFilter ?? 'all').trim() || 'all';
+    const normalizedState = String(stateFilter ?? 'all').trim().toLowerCase() || 'all';
+    const normalizedSort = ALLOWED_MODAL_SORT_ORDERS.has(String(sortOrder ?? '').trim())
+        ? String(sortOrder).trim()
+        : 'smart';
+    const matchesMap = bodyMatches instanceof Map ? bodyMatches : null;
+
+    const scored = [];
+    for (const note of list) {
+        if (!note) continue;
+        const isDisabled = Boolean(note.disabled);
+        const isRagOff = note.ragEnabled === false;
+        const isMuted = isDisabled || isRagOff;
+        const isActivePin = Boolean(note.pinned) && !isMuted;
+        const isSecret = String(note.visibility ?? '').trim().toLowerCase() === 'secret';
+
+        if (normalizedState === 'active' && isMuted) continue;
+        if (normalizedState === 'pinned' && !isActivePin) continue;
+        if (normalizedState === 'muted' && !isMuted) continue;
+        if (normalizedState === 'secret' && !isSecret) continue;
+
+        if (normalizedType !== 'all') {
+            const cat = classifyNoteCategory(note);
+            if (cat.key !== normalizedType) continue;
+        }
+
+        const relPath = String(note.rel_path ?? '');
+        const title = String(note.title ?? relPath);
+        const entityType = String(note.entity_type ?? '');
+        const leadSummary = String(note.lead_summary ?? '');
+        const aliases = Array.isArray(note.aliases) ? note.aliases : [];
+        const tags = Array.isArray(note.tags) ? note.tags : [];
+
+        let matchScore = 0;
+        let bodySnippet = '';
+
+        if (q) {
+            const lowerTitle = title.toLowerCase();
+            const lowerPath = relPath.toLowerCase();
+            const lowerType = entityType.toLowerCase();
+            const lowerSummary = leadSummary.toLowerCase();
+
+            const titleExact = lowerTitle === q;
+            const titlePrefix = !titleExact && lowerTitle.startsWith(q);
+            const titleHit = titleExact || titlePrefix || lowerTitle.includes(q);
+            const aliasHit = aliases.some(a => String(a ?? '').toLowerCase().includes(q));
+            const tagHit = tags.some(t => String(t ?? '').toLowerCase().includes(q));
+            const pathOrTypeHit = lowerPath.includes(q) || lowerType.includes(q);
+            const summaryHit = lowerSummary.includes(q);
+            const bodyHit = matchesMap ? matchesMap.get(relPath) : null;
+
+            if (!titleHit && !aliasHit && !tagHit && !pathOrTypeHit && !summaryHit && !bodyHit) {
+                continue;
+            }
+
+            if (titleExact) matchScore = 120;
+            else if (titlePrefix) matchScore = 100;
+            else if (titleHit) matchScore = 85;
+            else if (aliasHit || tagHit) matchScore = 70;
+            else if (pathOrTypeHit) matchScore = 55;
+            else if (summaryHit) matchScore = 40;
+
+            if (bodyHit) {
+                const ftsBonus = Math.min(25, Math.max(1, Number(bodyHit.score ?? 1) || 1));
+                matchScore = Math.max(matchScore, 20 + ftsBonus);
+                if (!titleHit && bodyHit.snippet) {
+                    bodySnippet = String(bodyHit.snippet);
+                }
+            } else if (!titleHit && !pathOrTypeHit && summaryHit && leadSummary) {
+                bodySnippet = leadSummary.length > 120
+                    ? `${leadSummary.slice(0, 117).trim()}\u2026`
+                    : leadSummary;
+            }
+        }
+
+        scored.push({
+            note,
+            relPath,
+            title,
+            isMuted,
+            isActivePin,
+            mtimeMs: Number(note.mtimeMs ?? 0) || 0,
+            tokenEstimate: Number(note.tokenEstimate ?? note.token_estimate ?? 0) || 0,
+            matchScore,
+            bodySnippet,
+        });
+    }
+
+    scored.sort((a, b) => {
+        if (normalizedSort === 'smart') {
+            if (q && b.matchScore !== a.matchScore) {
+                return b.matchScore - a.matchScore;
+            }
+            return naturalCompare(a.relPath, b.relPath);
+        }
+        if (normalizedSort === 'title_asc') {
+            return naturalCompare(a.title, b.title) || naturalCompare(a.relPath, b.relPath);
+        }
+        if (normalizedSort === 'title_desc') {
+            return naturalCompare(b.title, a.title) || naturalCompare(a.relPath, b.relPath);
+        }
+        if (normalizedSort === 'path_asc') {
+            return naturalCompare(a.relPath, b.relPath);
+        }
+        if (normalizedSort === 'updated_desc') {
+            if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+            return naturalCompare(a.title, b.title) || naturalCompare(a.relPath, b.relPath);
+        }
+        if (normalizedSort === 'pinned_first') {
+            const aPinRank = a.isActivePin ? 2 : (a.isMuted ? 0 : 1);
+            const bPinRank = b.isActivePin ? 2 : (b.isMuted ? 0 : 1);
+            if (bPinRank !== aPinRank) return bPinRank - aPinRank;
+            return naturalCompare(a.title, b.title) || naturalCompare(a.relPath, b.relPath);
+        }
+        if (normalizedSort === 'tokens_desc') {
+            if (b.tokenEstimate !== a.tokenEstimate) return b.tokenEstimate - a.tokenEstimate;
+            return naturalCompare(a.title, b.title) || naturalCompare(a.relPath, b.relPath);
+        }
+        if (normalizedSort === 'tokens_asc') {
+            if (a.tokenEstimate !== b.tokenEstimate) return a.tokenEstimate - b.tokenEstimate;
+            return naturalCompare(a.title, b.title) || naturalCompare(a.relPath, b.relPath);
+        }
+        return naturalCompare(a.relPath, b.relPath);
+    });
+
+    return scored;
+}
 
 export const SCENE_GROUNDING_PROMPT_TEMPLATE = [
     '[Canon Ground Truth — Active Setting & Customs]',
@@ -80,9 +334,12 @@ const DEFAULT_SETTINGS = Object.freeze({
     depth: 2,
     role: extension_prompt_roles?.USER ?? 1,
     scanWorldInfo: false,
+    enableAgentTools: false,
     promptTemplate: '{{text}}',
     compilerSource: 'st_active',
     compilerApiUrl: 'http://127.0.0.1:5001/v1',
+    modalSortOrder: 'smart',
+    modalEditorMode: 'read',
 });
 
 let cachedVaultList = [];
@@ -93,6 +350,11 @@ let hasSyncedInitialOverrides = false;
 let prevActiveOverridesCount = 0;
 let initialized = false;
 let serverPluginAvailable = true;
+let hasCompletedStatusCheck = false;
+let serverPluginVersion = null;
+let serverPluginOutdated = false;
+let serverPluginOutdatedMessage = '';
+let serverPluginCapabilities = { agentTools: false };
 let serverPluginLastError = '';
 let compilerTestedUrl = '';
 let compilerTestedModelCount = null;
@@ -100,6 +362,53 @@ let observedOnlineStatus = null;
 let lastSeenCtxOnlineStatus = undefined;
 let isCompilerRunning = false;
 let isCompilerTesting = false;
+let activeCompilerAbortController = null;
+let agentToolsRegistered = false;
+const NOTE_LIST_RENDER_CAP = 200;
+const LARGE_VAULT_FILTER_DEBOUNCE_THRESHOLD = 120;
+
+function isAbortError(err) {
+    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
+}
+
+function throwIfAborted(signal) {
+    if (signal?.aborted) {
+        const abortErr = new Error('Compilation cancelled.');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+    }
+}
+
+function startCompilerAbortSignal() {
+    if (activeCompilerAbortController) {
+        try {
+            activeCompilerAbortController.abort();
+        } catch {
+            // Ignore abort errors on superseded controllers.
+        }
+    }
+    activeCompilerAbortController = typeof AbortController === 'function'
+        ? new AbortController()
+        : null;
+    return activeCompilerAbortController?.signal ?? undefined;
+}
+
+function clearCompilerAbortSignal(signal) {
+    if (activeCompilerAbortController && (!signal || activeCompilerAbortController.signal === signal)) {
+        activeCompilerAbortController = null;
+    }
+}
+
+export function cancelActiveCompilation() {
+    if (!activeCompilerAbortController) return false;
+    try {
+        activeCompilerAbortController.abort();
+    } catch {
+        // Ignore abort exceptions.
+    }
+    activeCompilerAbortController = null;
+    return true;
+}
 let lastQueryMeta = {
     text: '',
     latencyMs: 0,
@@ -313,7 +622,7 @@ function clearElementChildren(el) {
     }
 }
 
-function setElementHidden(el, shouldHide, visibleDisplay = '') {
+function setElementHidden(el, shouldHide) {
     if (!el) return;
     const hide = Boolean(shouldHide);
     if ('hidden' in el) {
@@ -323,8 +632,8 @@ function setElementHidden(el, shouldHide, visibleDisplay = '') {
     } else {
         el.removeAttribute?.('hidden');
     }
-    if (el.style) {
-        el.style.display = hide ? 'none' : visibleDisplay;
+    if (!hide && el.style?.display) {
+        el.style.display = '';
     }
 }
 
@@ -369,6 +678,7 @@ function getSettings() {
     const parsedPos = Number(settings.position);
     settings.position = ALLOWED_POSITIONS.has(parsedPos) ? parsedPos : IN_CHAT_POSITION;
     settings.scanWorldInfo = Boolean(settings.scanWorldInfo);
+    settings.enableAgentTools = Boolean(settings.enableAgentTools);
     if (typeof settings.promptTemplate !== 'string') {
         settings.promptTemplate = DEFAULT_SETTINGS.promptTemplate;
     }
@@ -395,17 +705,97 @@ function getSettings() {
     settings.compilerApiUrl = typeof settings.compilerApiUrl === 'string'
         ? settings.compilerApiUrl.trim()
         : DEFAULT_SETTINGS.compilerApiUrl;
+    const rawModalSort = String(settings.modalSortOrder ?? '').trim();
+    settings.modalSortOrder = ALLOWED_MODAL_SORT_ORDERS.has(rawModalSort)
+        ? rawModalSort
+        : DEFAULT_SETTINGS.modalSortOrder;
+    const rawModalEditorMode = String(settings.modalEditorMode ?? '').trim().toLowerCase();
+    settings.modalEditorMode = ALLOWED_MODAL_EDITOR_MODES.has(rawModalEditorMode)
+        ? rawModalEditorMode
+        : DEFAULT_SETTINGS.modalEditorMode;
     if ('embedderApiKey' in settings) {
         delete settings.embedderApiKey;
     }
     return settings;
 }
 
-export function formatPluginHttpError(status, rawText = '', { endpoint = '', compilerApiUrl = '' } = {}) {
+export function compareSemver(a, b) {
+    const parse = raw => {
+        if (typeof raw !== 'string') return null;
+        const m = raw.trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i);
+        if (!m) return null;
+        return {
+            major: Number(m[1]),
+            minor: Number(m[2]),
+            patch: Number(m[3]),
+            prerelease: m[4] ? m[4].split('.') : null,
+        };
+    };
+    const pa = parse(a);
+    const pb = parse(b);
+    if (!pa || !pb) return null;
+    for (const key of ['major', 'minor', 'patch']) {
+        if (pa[key] !== pb[key]) return pa[key] < pb[key] ? -1 : 1;
+    }
+    if (!pa.prerelease && !pb.prerelease) return 0;
+    if (!pa.prerelease && pb.prerelease) return 1;
+    if (pa.prerelease && !pb.prerelease) return -1;
+    const len = Math.max(pa.prerelease.length, pb.prerelease.length);
+    for (let i = 0; i < len; i += 1) {
+        const ia = pa.prerelease[i];
+        const ib = pb.prerelease[i];
+        if (ia === undefined) return -1;
+        if (ib === undefined) return 1;
+        const aNum = /^\d+$/.test(ia);
+        const bNum = /^\d+$/.test(ib);
+        if (aNum && bNum) {
+            const na = Number(ia);
+            const nb = Number(ib);
+            if (na !== nb) return na < nb ? -1 : 1;
+        } else if (aNum !== bNum) {
+            return aNum ? -1 : 1;
+        } else if (ia !== ib) {
+            return ia < ib ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+export function assessPluginCompatibility(statusPayload, uiVersion = EXTENSION_VERSION) {
+    const uiLabel = String(uiVersion ?? '').trim().replace(/^v/i, '') || EXTENSION_VERSION;
+    const rawPluginVersion = typeof statusPayload?.pluginVersion === 'string'
+        ? statusPayload.pluginVersion.trim()
+        : '';
+    const caps = statusPayload?.capabilities && typeof statusPayload.capabilities === 'object'
+        ? statusPayload.capabilities
+        : null;
+    const cmp = rawPluginVersion ? compareSemver(rawPluginVersion, uiLabel) : null;
+    const isOutdated = !rawPluginVersion || cmp === null || cmp < 0;
+    const supportsAgentTools = caps ? Boolean(caps.agentTools) : !isOutdated;
+    const pluginLabel = !rawPluginVersion
+        ? 'v1.3.x or earlier'
+        : (cmp === null ? rawPluginVersion : `v${rawPluginVersion.replace(/^v/i, '')}`);
+    const message = isOutdated
+        ? `Server Plugin update needed (${pluginLabel}; UI is v${uiLabel}). Restart SillyTavern to auto-update, or run 'node plugins.js update' and restart.`
+        : '';
+    return {
+        state: isOutdated ? 'outdated' : 'compatible',
+        pluginVersion: rawPluginVersion || null,
+        pluginLabel,
+        uiVersion: uiLabel,
+        supportsAgentTools,
+        message,
+    };
+}
+
+export function formatPluginHttpError(status, rawText = '', { endpoint = '', compilerApiUrl = '', pluginConnected = undefined } = {}) {
     const code = Number(status) || 0;
     const body = String(rawText ?? '').trim();
 
     if (code === 404 && (!body.startsWith('{') || /<!doctype html>|<html\b/i.test(body))) {
+        if (String(endpoint || '').startsWith('/agent/') && pluginConnected === true) {
+            return "RavenVault Server Plugin update needed for AI tool lookups (HTTP 404). Restart SillyTavern to auto-update, or run 'node plugins.js update' and restart.";
+        }
         return "Server plugin not detected (HTTP 404). From your SillyTavern root folder run 'node plugins.js install https://github.com/cremefriache/RavenVault.git', set 'enableServerPlugins: true' in config.yaml (Node v22.5+), and restart SillyTavern.";
     }
 
@@ -736,6 +1126,451 @@ function extractQueryWindow(chatArray, queryMessagesCount, { type } = {}) {
     };
 }
 
+export function extractAgentSceneKnowerContext(context = getStContext()) {
+    const chat = Array.isArray(context?.chat) ? context.chat : [];
+    if (chat.length === 0) return '';
+    const isGroup = Boolean(context?.groupId);
+    const activeChar = String(context?.name2 ?? '').trim();
+
+    for (let i = chat.length - 1; i >= 0; i -= 1) {
+        const m = chat[i];
+        if (!m || m.is_system) continue;
+        const cleaned = cleanMessageForQuery(m.mes);
+        if (!cleaned || cleaned === '...') continue;
+
+        if (!isGroup) {
+            if (m.is_user === true) {
+                return cleaned;
+            }
+            continue;
+        }
+
+        if (!m.is_user && activeChar && String(m.name ?? '').trim() === activeChar) {
+            continue;
+        }
+        return cleaned;
+    }
+    return '';
+}
+
+function normalizeAgentOptionalString(rawVal) {
+    if (rawVal === undefined || rawVal === null) return undefined;
+    const str = String(rawVal).trim();
+    return str.length > 0 ? str : undefined;
+}
+
+function normalizeAgentOptionalPositiveInt(rawVal, min, max) {
+    if (rawVal === undefined || rawVal === null || rawVal === '' || typeof rawVal === 'boolean' || Array.isArray(rawVal)) {
+        return undefined;
+    }
+    const parsed = Number(rawVal);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+        return undefined;
+    }
+    return Math.min(max, Math.max(min, Math.floor(parsed)));
+}
+
+function formatVaultReadPagePrompt(res) {
+    if (!res?.found) return '';
+    const title = escapeStMacros(res.title || res.relPath || 'Untitled');
+    const relPath = escapeStMacros(res.relPath || '');
+    const entityType = escapeStMacros(res.entityType || 'note');
+    const tier = escapeStMacros(res.tier || 'global');
+    const lines = [`# ${title} (${entityType} | ${relPath} | tier: ${tier})`];
+
+    const aliases = Array.isArray(res.aliases) ? res.aliases.map(escapeStMacros).filter(Boolean) : [];
+    if (aliases.length > 0) {
+        lines.push(`Aliases: ${aliases.join(', ')}`);
+    }
+    const tags = Array.isArray(res.tags) ? res.tags.map(escapeStMacros).filter(Boolean) : [];
+    if (tags.length > 0) {
+        lines.push(`Tags: ${tags.join(', ')}`);
+    }
+    if (res.truncated) {
+        lines.push(`[Truncated: showing ${res.returnedSections ?? 0}/${res.totalSections ?? 0} section(s), ~${res.tokenEstimate ?? 0} tok]`);
+    }
+
+    const sections = Array.isArray(res.sections) ? res.sections : [];
+    if (sections.length === 0) {
+        const available = Array.isArray(res.availableHeadings)
+            ? res.availableHeadings.map(escapeStMacros).filter(Boolean)
+            : [];
+        if (available.length > 0) {
+            lines.push('', `No sections matched the requested heading. Available headings: ${available.join(' | ')}`);
+        } else if (res.leadSummary) {
+            lines.push('', escapeStMacros(res.leadSummary));
+        }
+        return lines.join('\n');
+    }
+
+    for (const sec of sections) {
+        const heading = escapeStMacros(sec?.headingPath || '');
+        const content = escapeStMacros(sec?.content || '').trim();
+        lines.push('');
+        if (heading) {
+            lines.push(`## ${heading}`);
+        }
+        if (content) {
+            lines.push(content);
+        }
+    }
+    return lines.join('\n');
+}
+
+function formatVaultNeighborsPrompt(res) {
+    if (!res?.found) return '';
+    const title = escapeStMacros(res.title || res.relPath || 'Untitled');
+    const relPath = escapeStMacros(res.relPath || '');
+    const entityType = escapeStMacros(res.entityType || 'note');
+    const tier = escapeStMacros(res.tier || 'global');
+    const lines = [`# Links for ${title} (${entityType} | ${relPath} | tier: ${tier})`];
+    if (res.leadSummary) {
+        lines.push(`Summary: ${escapeStMacros(res.leadSummary)}`);
+    }
+
+    const outgoing = Array.isArray(res.outgoingLinks) ? res.outgoingLinks : [];
+    const backlinks = Array.isArray(res.backlinks) ? res.backlinks : [];
+
+    lines.push('', `Outgoing Links (${outgoing.length}):`);
+    if (outgoing.length === 0) {
+        lines.push('- (none)');
+    } else {
+        for (const link of outgoing) {
+            const relType = escapeStMacros(link?.relationType || 'mentions');
+            if (link?.resolved) {
+                const tTitle = escapeStMacros(link.targetTitle || link.targetRelPath || link.targetRaw || '');
+                const tPath = escapeStMacros(link.targetRelPath || '');
+                const tType = escapeStMacros(link.targetEntityType || 'note');
+                const summary = link.leadSummary ? ` — ${escapeStMacros(link.leadSummary)}` : '';
+                lines.push(`- [${relType}] [[${tTitle}]] (${tType}, ${tPath})${summary}`);
+            } else {
+                const tRaw = escapeStMacros(link?.targetRaw || '');
+                lines.push(`- [${relType}] [[${tRaw}]] (unresolved)`);
+            }
+        }
+    }
+
+    lines.push('', `Incoming Backlinks (${backlinks.length}):`);
+    if (backlinks.length === 0) {
+        lines.push('- (none)');
+    } else {
+        for (const bl of backlinks) {
+            const relType = escapeStMacros(bl?.relationType || 'mentions');
+            const sTitle = escapeStMacros(bl?.title || bl?.relPath || '');
+            const sPath = escapeStMacros(bl?.relPath || '');
+            const sType = escapeStMacros(bl?.entityType || 'note');
+            const summary = bl?.leadSummary ? ` — ${escapeStMacros(bl.leadSummary)}` : '';
+            lines.push(`- [${relType}] [[${sTitle}]] (${sType}, ${sPath})${summary}`);
+        }
+    }
+    return lines.join('\n');
+}
+
+function buildAgentFunctionToolDefinitions() {
+    const shouldRegister = () => Boolean(
+        hasCompletedStatusCheck
+        && serverPluginAvailable
+        && serverPluginCapabilities.agentTools
+        && getSettings().enabled
+        && getSettings().enableAgentTools
+        && resolveActiveTiers(getStContext()).length > 0,
+    );
+
+    return [
+        {
+            name: 'vault_search',
+            displayName: 'Search RavenVault',
+            description: 'Search active Markdown lore vaults by keywords, entity names, or concepts. Use this to find relevant lore pages before reading full sections.',
+            stealth: false,
+            shouldRegister,
+            parameters: {
+                type: 'object',
+                properties: {
+                    query: {
+                        type: 'string',
+                        description: 'Search query text, entity name, or keywords to look up in the vault.',
+                    },
+                    tokenBudget: {
+                        type: 'integer',
+                        description: 'Optional maximum token budget for returned search results (80 to 2500).',
+                    },
+                },
+                required: ['query'],
+            },
+            formatMessage: params => {
+                const q = String(params?.query ?? '').trim();
+                return `Searching RavenVault for "${q || '...'}"...`;
+            },
+            action: async params => {
+                try {
+                    const query = normalizeAgentOptionalString(params?.query);
+                    if (!query) {
+                        return 'Please provide a non-empty search query.';
+                    }
+                    const settings = getSettings();
+                    const context = getStContext();
+                    const tiers = resolveActiveTiers(context, { scope: 'all' });
+                    if (tiers.length === 0) {
+                        return 'No active RavenVault configured for this chat.';
+                    }
+                    const tokenBudget = normalizeAgentOptionalPositiveInt(params?.tokenBudget, 80, 2500)
+                        ?? settings.tokenBudget;
+                    const resp = await fetch(`${PLUGIN_BASE}/query`, {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({
+                            vaultId: tiers[0].vaultId,
+                            tiers,
+                            externalPath: settings.externalPath,
+                            ...getEmbedderPayload(settings),
+                            queryText: query,
+                            latestTurnText: query,
+                            priorContextText: '',
+                            activeCharacter: context?.name2 ?? '',
+                            characterMode: settings.characterMode,
+                            knowerContextText: extractAgentSceneKnowerContext(context),
+                            includeConstant: false,
+                            tokenBudget,
+                            maxPrimarySections: settings.maxPrimarySections,
+                            expandHops: settings.expandHops ? 1 : 0,
+                        }),
+                    });
+                    if (!resp.ok) {
+                        return `Vault search failed (HTTP ${resp.status}).`;
+                    }
+                    const res = await resp.json();
+                    const promptText = String(res?.injectedPrompt ?? '').trim();
+                    if (res?.gatedOut || !promptText) {
+                        return `No matching vault lore found for "${escapeStMacros(query)}".`;
+                    }
+                    return escapeStMacros(promptText);
+                } catch (err) {
+                    console.error('[RavenVault] vault_search tool error:', err);
+                    return `Vault search failed: ${err?.message || 'Unknown error'}`;
+                }
+            },
+        },
+        {
+            name: 'vault_read_page',
+            displayName: 'Read RavenVault Page',
+            description: 'Read a specific RavenVault page (or one section heading) by title, alias, path, or [[wikilink]].',
+            stealth: false,
+            shouldRegister,
+            parameters: {
+                type: 'object',
+                properties: {
+                    target: {
+                        type: 'string',
+                        description: 'Page title, alias, relative path, or [[wikilink]] to read.',
+                    },
+                    heading: {
+                        type: 'string',
+                        description: 'Optional section heading to filter the returned page sections.',
+                    },
+                    tokenBudget: {
+                        type: 'integer',
+                        description: 'Optional maximum token budget for returned sections (80 to 2500).',
+                    },
+                },
+                required: ['target'],
+            },
+            formatMessage: params => {
+                const target = String(params?.target ?? '').trim();
+                return `Reading RavenVault page "${target || '...'}"...`;
+            },
+            action: async params => {
+                try {
+                    const target = normalizeAgentOptionalString(params?.target);
+                    if (!target) {
+                        return 'Please provide a target page title or path.';
+                    }
+                    const settings = getSettings();
+                    const context = getStContext();
+                    const tiers = resolveActiveTiers(context, { scope: 'all' });
+                    if (tiers.length === 0) {
+                        return 'No active RavenVault configured for this chat.';
+                    }
+                    const heading = normalizeAgentOptionalString(params?.heading);
+                    const tokenBudget = normalizeAgentOptionalPositiveInt(params?.tokenBudget, 80, 2500);
+                    const resp = await fetch(`${PLUGIN_BASE}/agent/read-page`, {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({
+                            vaultId: tiers[0].vaultId,
+                            tiers,
+                            externalPath: settings.externalPath,
+                            target,
+                            ...(heading !== undefined ? { heading } : {}),
+                            ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+                            activeCharacter: context?.name2 ?? '',
+                            characterMode: settings.characterMode,
+                            knowerContextText: extractAgentSceneKnowerContext(context),
+                        }),
+                    });
+                    if (!resp.ok) {
+                        const rawText = await resp.text().catch(() => '');
+                        if (resp.status === 404) {
+                            const msg = formatPluginHttpError(resp.status, rawText, {
+                                endpoint: '/agent/read-page',
+                                pluginConnected: serverPluginAvailable,
+                            });
+                            if (serverPluginAvailable) {
+                                serverPluginCapabilities.agentTools = false;
+                                syncAgentFunctionTools();
+                                void refreshVaultDropdown();
+                            }
+                            return msg;
+                        }
+                        return `Vault read failed (HTTP ${resp.status}).`;
+                    }
+                    const res = await resp.json();
+                    if (!res?.found) {
+                        return `No matching vault note found for "${escapeStMacros(target)}".`;
+                    }
+                    return formatVaultReadPagePrompt(res);
+                } catch (err) {
+                    console.error('[RavenVault] vault_read_page tool error:', err);
+                    return `Vault read failed: ${err?.message || 'Unknown error'}`;
+                }
+            },
+        },
+        {
+            name: 'vault_neighbors',
+            displayName: 'Inspect RavenVault Links',
+            description: 'Inspect outgoing [[wikilinks]] and incoming backlinks connected to a RavenVault page.',
+            stealth: false,
+            shouldRegister,
+            parameters: {
+                type: 'object',
+                properties: {
+                    target: {
+                        type: 'string',
+                        description: 'Page title, alias, relative path, or [[wikilink]] whose graph links to inspect.',
+                    },
+                    direction: {
+                        type: 'string',
+                        enum: ['both', 'outgoing', 'backlinks'],
+                        description: 'Link direction to inspect: both, outgoing, or backlinks.',
+                    },
+                    relationType: {
+                        type: 'string',
+                        description: 'Optional relationship predicate filter (for example: located_in, faction, mentions).',
+                    },
+                    limit: {
+                        type: 'integer',
+                        description: 'Optional maximum number of links to return per direction (1 to 100).',
+                    },
+                },
+                required: ['target'],
+            },
+            formatMessage: params => {
+                const target = String(params?.target ?? '').trim();
+                return `Inspecting RavenVault links for "${target || '...'}"...`;
+            },
+            action: async params => {
+                try {
+                    const target = normalizeAgentOptionalString(params?.target);
+                    if (!target) {
+                        return 'Please provide a target page title or path.';
+                    }
+                    const settings = getSettings();
+                    const context = getStContext();
+                    const tiers = resolveActiveTiers(context, { scope: 'all' });
+                    if (tiers.length === 0) {
+                        return 'No active RavenVault configured for this chat.';
+                    }
+                    const rawDir = normalizeAgentOptionalString(params?.direction)?.toLowerCase();
+                    const normalizedDir = rawDir === 'incoming' ? 'backlinks' : rawDir;
+                    const direction = normalizedDir && ALLOWED_NEIGHBOR_DIRECTIONS.has(normalizedDir)
+                        ? normalizedDir
+                        : undefined;
+                    const relationType = normalizeAgentOptionalString(params?.relationType);
+                    const limit = normalizeAgentOptionalPositiveInt(params?.limit, 1, 100);
+                    const resp = await fetch(`${PLUGIN_BASE}/agent/neighbors`, {
+                        method: 'POST',
+                        headers: getRequestHeaders(),
+                        body: JSON.stringify({
+                            vaultId: tiers[0].vaultId,
+                            tiers,
+                            externalPath: settings.externalPath,
+                            target,
+                            ...(direction !== undefined ? { direction } : {}),
+                            ...(relationType !== undefined ? { relationType } : {}),
+                            ...(limit !== undefined ? { limit } : {}),
+                            activeCharacter: context?.name2 ?? '',
+                            characterMode: settings.characterMode,
+                            knowerContextText: extractAgentSceneKnowerContext(context),
+                        }),
+                    });
+                    if (!resp.ok) {
+                        const rawText = await resp.text().catch(() => '');
+                        if (resp.status === 404) {
+                            const msg = formatPluginHttpError(resp.status, rawText, {
+                                endpoint: '/agent/neighbors',
+                                pluginConnected: serverPluginAvailable,
+                            });
+                            if (serverPluginAvailable) {
+                                serverPluginCapabilities.agentTools = false;
+                                syncAgentFunctionTools();
+                                void refreshVaultDropdown();
+                            }
+                            return msg;
+                        }
+                        return `Vault neighbors lookup failed (HTTP ${resp.status}).`;
+                    }
+                    const res = await resp.json();
+                    if (!res?.found) {
+                        return `No matching vault note found for "${escapeStMacros(target)}".`;
+                    }
+                    return formatVaultNeighborsPrompt(res);
+                } catch (err) {
+                    console.error('[RavenVault] vault_neighbors tool error:', err);
+                    return `Vault neighbors lookup failed: ${err?.message || 'Unknown error'}`;
+                }
+            },
+        },
+    ];
+}
+
+function unregisterAgentFunctionTools() {
+    const ctx = getStContext();
+    for (const toolName of AGENT_TOOL_NAMES) {
+        try {
+            ctx?.unregisterFunctionTool?.(toolName);
+        } catch (err) {
+            console.warn(`[RavenVault] Failed to unregister tool '${toolName}':`, err);
+        }
+    }
+    agentToolsRegistered = false;
+}
+
+function syncAgentFunctionTools() {
+    const settings = getSettings();
+    const ctx = getStContext();
+    const shouldBeActive = Boolean(
+        hasCompletedStatusCheck
+        && serverPluginAvailable
+        && serverPluginCapabilities.agentTools
+        && settings.enabled
+        && settings.enableAgentTools,
+    );
+    if (!shouldBeActive) {
+        unregisterAgentFunctionTools();
+        return false;
+    }
+    if (typeof ctx?.registerFunctionTool !== 'function') {
+        return false;
+    }
+    if (agentToolsRegistered) {
+        return true;
+    }
+    for (const toolDef of buildAgentFunctionToolDefinitions()) {
+        ctx.registerFunctionTool(toolDef);
+    }
+    agentToolsRegistered = true;
+    return true;
+}
+
 export async function fetchVaultRagQuery(chatArray, { type, scope = 'all' } = {}) {
     const settings = getSettings();
     const { latestTurnText, priorContextText, queryText } = extractQueryWindow(
@@ -904,11 +1739,19 @@ function updatePreviewUi(result, formattedPrompt = null) {
         const fallbackNote = telemetry?.embedderFallbackReason
             ? ` | Fallback: ${telemetry.embedderFallbackReason}`
             : '';
-        setStatusElementState(
-            statusEl,
-            `Last query: ${lastQueryMeta.latencyMs}ms | ~${lastQueryMeta.tokenEstimate} tok | ${lastQueryMeta.hitCount} section(s), ${lastQueryMeta.linkCount} 1-hop link(s)${fallbackNote}`,
-            'neutral',
-        );
+        if (serverPluginOutdated && serverPluginOutdatedMessage) {
+            setStatusElementState(
+                statusEl,
+                `${serverPluginOutdatedMessage}${fallbackNote}`,
+                'warning',
+            );
+        } else {
+            setStatusElementState(
+                statusEl,
+                `Last query: ${lastQueryMeta.latencyMs}ms | ~${lastQueryMeta.tokenEstimate} tok | ${lastQueryMeta.hitCount} section(s), ${lastQueryMeta.linkCount} 1-hop link(s)${fallbackNote}`,
+                'neutral',
+            );
+        }
     }
     syncDrawerPreviewSummary();
     syncModalPreviewReadout();
@@ -937,7 +1780,18 @@ function clearPromptAndUi({ clearUi = false } = {}) {
         const previewEl = getById('st_vault_rag_last_preview');
         const statusEl = getById('st_vault_rag_status_line');
         if (previewEl) previewEl.value = '';
-        setStatusElementState(statusEl, 'Vault RAG ready', 'neutral');
+        if (!serverPluginAvailable) {
+            setStatusElementState(
+                statusEl,
+                serverPluginLastError
+                    || 'Server plugin unavailable. Enable enableServerPlugins in config.yaml.',
+                'error',
+            );
+        } else if (serverPluginOutdated && serverPluginOutdatedMessage) {
+            setStatusElementState(statusEl, serverPluginOutdatedMessage, 'warning');
+        } else {
+            setStatusElementState(statusEl, 'Vault RAG ready', 'neutral');
+        }
         syncDrawerPreviewSummary();
         syncModalPreviewReadout();
     }
@@ -947,14 +1801,14 @@ function updateKvWarning(position) {
     const warnEl = getById('st_vault_rag_kv_warning');
     if (!warnEl) return;
     const isNonInChat = Number(position) !== IN_CHAT_POSITION;
-    setElementHidden(warnEl, !isNonInChat, 'block');
+    setElementHidden(warnEl, !isNonInChat);
 }
 
 function updateEmbedderUi(embedderMode) {
     const boxEl = getById('st_vault_rag_openai_embedder_box');
     if (!boxEl) return;
     const isOpenAi = embedderMode === 'openai';
-    setElementHidden(boxEl, !isOpenAi, 'flex');
+    setElementHidden(boxEl, !isOpenAi);
 }
 
 function populateVaultSelect(selectEl, vaults, { noneLabel, selectedValue, extraValue = '', extraSuffix = '' }) {
@@ -1011,9 +1865,30 @@ function refreshScopeControls(context = getContext(), { forceSyncOverridesOpen =
         const activeCount = globalVal !== 'none' ? cachedVaultCounts?.[globalVal] : undefined;
         if (typeof activeCount === 'number' && Number.isFinite(activeCount)) {
             activeCountEl.textContent = `${activeCount} ${activeCount === 1 ? 'note' : 'notes'}`;
-            setElementHidden(activeCountEl, false, '');
+            setElementHidden(activeCountEl, false);
         } else {
-            setElementHidden(activeCountEl, true, '');
+            setElementHidden(activeCountEl, true);
+        }
+    }
+
+    const extRowEl = getById('st_vault_rag_external_path_row');
+    const extTextEl = getById('st_vault_rag_external_path_text');
+    const extPath = String(settings.externalPath ?? '').trim();
+    if (extRowEl) {
+        if (extPath) {
+            if (extTextEl) {
+                extTextEl.textContent = `External folder: ${extPath}`;
+                extTextEl.title = extPath;
+                extTextEl.setAttribute?.('title', extPath);
+            }
+            setElementHidden(extRowEl, false);
+        } else {
+            if (extTextEl) {
+                extTextEl.textContent = '';
+                extTextEl.title = '';
+                extTextEl.removeAttribute?.('title');
+            }
+            setElementHidden(extRowEl, true);
         }
     }
 
@@ -1175,8 +2050,8 @@ function syncPluginConnectionUi() {
     const connectedViewEl = getById('st_vault_rag_connected_view');
     const setupStatusEl = getById('st_vault_rag_setup_status');
 
-    setElementHidden(walkthroughEl, serverPluginAvailable, 'flex');
-    setElementHidden(connectedViewEl, !serverPluginAvailable, 'flex');
+    setElementHidden(walkthroughEl, serverPluginAvailable);
+    setElementHidden(connectedViewEl, !serverPluginAvailable);
 
     if (!serverPluginAvailable && setupStatusEl) {
         const detail = serverPluginLastError && !/server plugin not detected/i.test(serverPluginLastError)
@@ -1191,7 +2066,7 @@ function syncPluginConnectionUi() {
     syncMasterEnabledUi(getSettings().enabled);
 }
 
-async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMissing = false } = {}) {
+export async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMissing = false } = {}) {
     const settings = getSettings();
     const statusEl = getById('st_vault_rag_status_line');
     const wasOffline = !serverPluginAvailable;
@@ -1202,7 +2077,15 @@ async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMiss
             throw new Error(formatPluginHttpError(resp.status, rawText, { endpoint: '/status' }));
         }
         const data = await resp.json();
+        const compat = assessPluginCompatibility(data, EXTENSION_VERSION);
+        hasCompletedStatusCheck = true;
         serverPluginAvailable = true;
+        serverPluginVersion = compat.pluginVersion;
+        serverPluginOutdated = compat.state === 'outdated';
+        serverPluginOutdatedMessage = compat.message;
+        serverPluginCapabilities = {
+            agentTools: compat.supportsAgentTools,
+        };
         serverPluginLastError = '';
         const wasEmpty = hasFetchedVaultList && cachedVaultList.length === 0;
         if (Array.isArray(data.vaults)) {
@@ -1234,20 +2117,35 @@ async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMiss
         }
         syncPluginConnectionUi();
         refreshScopeControls();
+        syncAgentFunctionTools();
         const vaultCount = data.vaults?.length ?? 0;
         const readyMsg = cachedTotalNotes !== null
             ? `Ready \u00B7 ${vaultCount} ${vaultCount === 1 ? 'vault' : 'vaults'} (${cachedTotalNotes} ${cachedTotalNotes === 1 ? 'note' : 'notes'})`
             : `Vault plugin ready (${vaultCount} vault(s))`;
-        setStatusElementState(statusEl, readyMsg, 'neutral');
+        if (serverPluginOutdated && serverPluginOutdatedMessage) {
+            setStatusElementState(statusEl, serverPluginOutdatedMessage, 'warning');
+        } else {
+            setStatusElementState(statusEl, readyMsg, 'neutral');
+        }
         if (toastOnReconnect && wasOffline) {
-            notifyToast('success', 'RavenVault Server Plugin connected!');
+            if (serverPluginOutdated && serverPluginOutdatedMessage) {
+                notifyToast('warning', serverPluginOutdatedMessage);
+            } else {
+                notifyToast('success', 'RavenVault Server Plugin connected!');
+            }
         }
         return true;
     } catch (err) {
+        hasCompletedStatusCheck = true;
         serverPluginAvailable = false;
+        serverPluginVersion = null;
+        serverPluginOutdated = false;
+        serverPluginOutdatedMessage = '';
+        serverPluginCapabilities = { agentTools: false };
         serverPluginLastError = err.message || 'HTTP 404';
         syncPluginConnectionUi();
         refreshScopeControls();
+        syncAgentFunctionTools();
         setStatusElementState(
             statusEl,
             err.message.includes('Server plugin not detected')
@@ -1549,6 +2447,7 @@ function evaluateCompilerReadiness(ctx = getStContext()) {
 
 function getCompilerDomTargets() {
     const drawer = {
+        containerEl: getById('st_vault_rag_compiler_card'),
         sourceEl: getById('st_vault_rag_compiler_source'),
         customBoxEl: getById('st_vault_rag_compiler_custom_box'),
         urlEl: getById('st_vault_rag_compiler_api_url'),
@@ -1556,8 +2455,10 @@ function getCompilerDomTargets() {
         statusEl: getById('st_vault_rag_compiler_status'),
         compileLabelEl: getById('st_vault_rag_compile_doc_label'),
         compileInputEl: getById('st_vault_rag_compile_doc'),
+        cancelBtnEl: getById('st_vault_rag_cancel_compile_btn'),
     };
     const modal = activeModalCompilerRefs || {
+        containerEl: getById('st_vault_rag_modal_compiler_details'),
         sourceEl: getById('st_vault_rag_modal_compiler_source'),
         customBoxEl: getById('st_vault_rag_modal_compiler_custom_box'),
         urlEl: getById('st_vault_rag_modal_compiler_api_url'),
@@ -1565,6 +2466,7 @@ function getCompilerDomTargets() {
         statusEl: getById('st_vault_rag_modal_compiler_status'),
         compileLabelEl: getById('st_vault_rag_modal_compile_doc_label'),
         compileInputEl: getById('st_vault_rag_modal_compile_doc'),
+        cancelBtnEl: getById('st_vault_rag_modal_cancel_compile_btn'),
     };
     return [drawer, modal];
 }
@@ -1583,12 +2485,22 @@ function refreshCompilerUi({ preserveStatus = false } = {}) {
     const isCustom = settings.compilerSource === 'custom';
     const effectiveDisabled = !readiness.ready || isCompilerRunning;
     const testDisabled = isCompilerTesting || isCompilerRunning;
+    const isBusy = isCompilerRunning || isCompilerTesting;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
 
     for (const target of getCompilerDomTargets()) {
         if (!target) continue;
+        if (target.containerEl) {
+            target.containerEl.setAttribute?.('aria-busy', isBusy ? 'true' : 'false');
+        }
+        if (target.statusEl) {
+            target.statusEl.setAttribute?.('aria-busy', isBusy ? 'true' : 'false');
+        }
         if (target.customBoxEl) {
-            setElementHidden(target.customBoxEl, !isCustom, 'flex');
+            setElementHidden(target.customBoxEl, !isCustom);
+        }
+        if (target.cancelBtnEl) {
+            setElementHidden(target.cancelBtnEl, !isCompilerRunning);
         }
         if (target.sourceEl) {
             if (activeEl !== target.sourceEl) {
@@ -1613,6 +2525,7 @@ function refreshCompilerUi({ preserveStatus = false } = {}) {
             target.compileLabelEl.classList?.toggle?.('is-disabled', effectiveDisabled);
             target.compileLabelEl.classList?.toggle?.('st-vault-rag-btn-disabled', effectiveDisabled);
             target.compileLabelEl.setAttribute?.('aria-disabled', effectiveDisabled ? 'true' : 'false');
+            target.compileLabelEl.setAttribute?.('tabindex', effectiveDisabled ? '-1' : '0');
         }
         if (target.testBtnEl && 'disabled' in target.testBtnEl) {
             target.testBtnEl.disabled = testDisabled;
@@ -1742,11 +2655,14 @@ async function runSingleDocumentCompilation({
     excludeRelPath = '',
     prefix = '',
     reportCompilerProgress,
+    signal = undefined,
 }) {
+    throwIfAborted(signal);
     if (activeSource === 'custom') {
         const resp = await fetch(`${PLUGIN_BASE}/compile`, {
             method: 'POST',
             headers: getRequestHeaders(),
+            ...(signal ? { signal } : {}),
             body: JSON.stringify({
                 vaultId: targetVaultId,
                 ...getEmbedderPayload(settings),
@@ -1781,6 +2697,7 @@ async function runSingleDocumentCompilation({
     const prepResp = await fetch(`${PLUGIN_BASE}/compiler/prepare`, {
         method: 'POST',
         headers: getRequestHeaders(),
+        ...(signal ? { signal } : {}),
         body: JSON.stringify({ rawText }),
     });
     if (!prepResp.ok) {
@@ -1797,6 +2714,7 @@ async function runSingleDocumentCompilation({
     // 2. Extract entities per chunk via SillyTavern Active API (generateRaw)
     const rawChunkReplies = [];
     for (let cIdx = 0; cIdx < chunks.length; cIdx += 1) {
+        throwIfAborted(signal);
         reportCompilerProgress(
             `${prefix}Extracting entities (chunk ${cIdx + 1}/${chunks.length})...`,
             'neutral',
@@ -1809,17 +2727,19 @@ async function runSingleDocumentCompilation({
             responseLength: 1400,
             trimNames: false,
         });
+        throwIfAborted(signal);
         rawChunkReplies.push(String(reply ?? ''));
     }
 
     // 3. Plan deduplicated wiki pages
     reportCompilerProgress(
-        `${prefix}Planning Obsidian wiki pages from extracted entities...`,
+        `${prefix}Planning cross-linked wiki pages from extracted entities...`,
         'neutral',
     );
     const planResp = await fetch(`${PLUGIN_BASE}/compiler/plan`, {
         method: 'POST',
         headers: getRequestHeaders(),
+        ...(signal ? { signal } : {}),
         body: JSON.stringify({
             vaultId: targetVaultId,
             chunks,
@@ -1841,6 +2761,7 @@ async function runSingleDocumentCompilation({
     // 4. Write each wiki page via SillyTavern Active API (generateRaw)
     const rawPageReplies = [];
     for (let eIdx = 0; eIdx < entities.length; eIdx += 1) {
+        throwIfAborted(signal);
         const entity = entities[eIdx];
         const mergeSuffix = entity.isMerge ? ' (enriching existing note)' : '';
         reportCompilerProgress(
@@ -1853,6 +2774,7 @@ async function runSingleDocumentCompilation({
             responseLength: entity.isMerge ? 1300 : 900,
             trimNames: false,
         });
+        throwIfAborted(signal);
         rawPageReplies.push(String(pageReply ?? ''));
     }
 
@@ -1864,6 +2786,7 @@ async function runSingleDocumentCompilation({
     const finResp = await fetch(`${PLUGIN_BASE}/compiler/finalize`, {
         method: 'POST',
         headers: getRequestHeaders(),
+        ...(signal ? { signal } : {}),
         body: JSON.stringify({
             vaultId: targetVaultId,
             ...getEmbedderPayload(settings),
@@ -1894,11 +2817,14 @@ async function runTwoNoteMerge({
     activeSource,
     activeApiUrl,
     reportCompilerProgress,
+    signal = undefined,
 }) {
+    throwIfAborted(signal);
     if (activeSource === 'custom') {
         const resp = await fetch(`${PLUGIN_BASE}/compiler/merge`, {
             method: 'POST',
             headers: getRequestHeaders(),
+            ...(signal ? { signal } : {}),
             body: JSON.stringify({
                 vaultId: targetVaultId,
                 ...getEmbedderPayload(settings),
@@ -1931,6 +2857,7 @@ async function runTwoNoteMerge({
     const prepResp = await fetch(`${PLUGIN_BASE}/compiler/merge/prepare`, {
         method: 'POST',
         headers: getRequestHeaders(),
+        ...(signal ? { signal } : {}),
         body: JSON.stringify({
             vaultId: targetVaultId,
             sourceRelPath,
@@ -1946,6 +2873,7 @@ async function runTwoNoteMerge({
         throw new Error(prepData?.error || 'Merge preparation failed.');
     }
 
+    throwIfAborted(signal);
     reportCompilerProgress(
         `Synthesizing '${prepData.sourceTitle || sourceRelPath}' into '${prepData.targetTitle || targetRelPath}'...`,
         'neutral',
@@ -1956,6 +2884,7 @@ async function runTwoNoteMerge({
         responseLength: 1400,
         trimNames: false,
     });
+    throwIfAborted(signal);
 
     reportCompilerProgress(
         `Saving merged '${prepData.targetTitle || targetRelPath}' & indexing '${targetVaultId}'...`,
@@ -1964,6 +2893,7 @@ async function runTwoNoteMerge({
     const finResp = await fetch(`${PLUGIN_BASE}/compiler/merge/finalize`, {
         method: 'POST',
         headers: getRequestHeaders(),
+        ...(signal ? { signal } : {}),
         body: JSON.stringify({
             vaultId: targetVaultId,
             ...getEmbedderPayload(settings),
@@ -2001,6 +2931,7 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
         setCompilerStatusAll(msg, state);
     };
     const targetVaultId = vaultId || getTargetWriteVaultId();
+    const signal = startCompilerAbortSignal();
     let totalEntities = 0;
     let totalMerged = 0;
     let lastData = null;
@@ -2010,9 +2941,10 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
 
     try {
         for (let i = 0; i < list.length; i += 1) {
+            throwIfAborted(signal);
             const file = list[i];
             const prefix = list.length > 1 ? `(${i + 1}/${list.length}) ` : '';
-            const compilingMsg = `${prefix}Compiling '${file.name}' into Obsidian Wiki pages...`;
+            const compilingMsg = `${prefix}Compiling '${file.name}' into cross-linked wiki pages...`;
             reportCompilerProgress(compilingMsg, 'neutral');
             notifyToast('info', compilingMsg);
             const rawText = await readUploadedNoteText(file);
@@ -2026,6 +2958,7 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
                 activeApiUrl,
                 prefix,
                 reportCompilerProgress,
+                signal,
             });
 
             totalEntities += Number(data.compiled?.entityCount ?? 0);
@@ -2046,7 +2979,15 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
                 await refreshVaultDropdown();
             }
         }
+    } catch (err) {
+        if (isAbortError(err)) {
+            reportCompilerProgress('Compilation cancelled.', 'warning');
+            notifyToast('info', 'Compilation cancelled.');
+            return;
+        }
+        throw err;
     } finally {
+        clearCompilerAbortSignal(signal);
         isCompilerRunning = false;
         refreshCompilerUi({ preserveStatus: true });
     }
@@ -2131,6 +3072,84 @@ async function openVaultManagerModal() {
     }
     if (typeof document === 'undefined' || typeof document.createElement !== 'function') return;
 
+    const workspace = createVaultManagerWorkspace(document, {
+        defaultCompilerApiUrl: DEFAULT_SETTINGS.compilerApiUrl,
+    });
+    const {
+        modalEl,
+        modalEnabledCheckbox,
+        vaultSelect,
+        createNameInput,
+        createBtn,
+        deleteVaultBtn,
+        tiersSummaryEl,
+        targetBannerEl,
+        retrievalSummaryEl,
+        togglePreviewBtn,
+        lastPreviewBox,
+        lastPreviewEl,
+        modalPinnedNoticeEl,
+        modalIngest,
+        modalImport,
+        modalCompiler,
+        confirmBarRes,
+        filterInput,
+        filterClearBtn,
+        typeFilterSelect,
+        stateFilterSelect,
+        sortSelect,
+        notesCountEl,
+        resetFiltersBtn,
+        notesListEl,
+        notePathInput,
+        dirtyBadgeEl,
+        newNoteBtn,
+        saveNoteBtn,
+        deleteNoteBtn,
+        modeBarRes,
+        rawYamlWarningEl,
+        readerView,
+        readerPaneEl,
+        editPaneEl,
+        propsPanel,
+        ideHeadingBtn,
+        ideBoldBtn,
+        ideWikilinkBtn,
+        ideListBtn,
+        ideSectionJumper,
+        ideTelemetryEl,
+        bodyEditorEl,
+        noteContentEl,
+        autocomplete,
+        modalStatusEl,
+    } = workspace;
+    if (!modalEl) return;
+
+    const modalImportMdInput = modalImport.mdInput;
+    const modalImportFolderInput = modalImport.folderInput;
+    const modalImportLorebookInput = modalImport.lorebookInput;
+    const modalImportActiveWiBtn = modalImport.activeWiBtn;
+
+    const modalCompilerSourceSelect = modalCompiler.sourceEl;
+    const modalCompilerCustomBox = modalCompiler.customBoxEl;
+    const modalCompilerUrlInput = modalCompiler.urlEl;
+    const modalTestCompilerBtn = modalCompiler.testBtnEl;
+    const modalCompileDocLabel = modalCompiler.compileLabelEl;
+    const modalCompileDocInput = modalCompiler.compileInputEl;
+    const modalCancelCompileBtn = modalCompiler.cancelBtnEl;
+    const modalCompileActiveNoteBtn = modalCompiler.compileActiveNoteBtnEl;
+    const modalMergeTargetSelect = modalCompiler.mergeTargetEl;
+    const modalMergeNoteBtn = modalCompiler.mergeNoteBtnEl;
+    const modalCompilerStatusEl = modalCompiler.statusEl;
+
+    const confirmBar = confirmBarRes.root;
+    const confirmMsgEl = confirmBarRes.messageEl;
+    const confirmYesBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_confirm_yes_btn');
+    const confirmNoBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_confirm_no_btn');
+    const guardSaveBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_save_btn');
+    const guardDiscardBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_discard_btn');
+    const guardCancelBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_cancel_btn');
+
     const makeNode = (tag, { id = '', className = '', text = '', attrs = {} } = {}) => {
         const el = document.createElement(tag);
         if (!el) return null;
@@ -2145,297 +3164,218 @@ async function openVaultManagerModal() {
         return el;
     };
 
-    const modalEl = makeNode('div', { className: 'st-vault-rag-modal' });
-
-    // Top Vault Management Bar
-    const topBar = makeNode('div', { className: 'st-vault-rag-modal-bar st-vault-rag-modal-topbar' });
-    const enableLabel = makeNode('label', {
-        className: 'checkbox_label st-vault-rag-modal-enable',
-        attrs: {
-            for: 'st_vault_rag_modal_enabled',
-            title: 'Enable or disable passive RavenVault retrieval',
-        },
-    });
-    const modalEnabledCheckbox = makeNode('input', {
-        id: 'st_vault_rag_modal_enabled',
-        attrs: { type: 'checkbox' },
-    });
-    const enableSpan = makeNode('span', { text: 'Active' });
-    enableLabel.appendChild?.(modalEnabledCheckbox);
-    enableLabel.appendChild?.(enableSpan);
-
-    const vaultLabel = makeNode('label', {
-        text: 'Vault:',
-        attrs: { for: 'st_vault_rag_modal_vault' },
-    });
-    const vaultSelect = makeNode('select', {
-        id: 'st_vault_rag_modal_vault',
-        className: 'text_pole flex1',
-        attrs: { 'aria-label': 'Select vault to view or edit' },
-    });
-    const createNameInput = makeNode('input', {
-        id: 'st_vault_rag_modal_create_name',
-        className: 'text_pole flex1',
-        attrs: {
-            type: 'text',
-            placeholder: 'new-vault-id',
-            'aria-label': 'New vault ID',
-        },
-    });
-    const createBtn = createButton(document, {
-        id: 'st_vault_rag_modal_create_btn',
-        label: 'Create Vault',
-        icon: 'fa-plus',
-        variant: 'secondary',
-        size: 'sm',
-    });
-    const deleteVaultBtn = createButton(document, {
-        id: 'st_vault_rag_modal_delete_vault_btn',
-        label: 'Delete Vault',
-        icon: 'fa-trash',
-        variant: 'destructive',
-        size: 'sm',
-        className: 'st-vault-rag-danger-btn',
-        title: 'Delete selected vault and all its notes',
-    });
-    topBar.appendChild?.(enableLabel);
-    topBar.appendChild?.(vaultLabel);
-    topBar.appendChild?.(vaultSelect);
-    topBar.appendChild?.(createNameInput);
-    if (createBtn) topBar.appendChild?.(createBtn);
-    if (deleteVaultBtn) topBar.appendChild?.(deleteVaultBtn);
-    modalEl.appendChild?.(topBar);
-
-    // Context & Retrieval Banner
-    const contextBanner = makeNode('div', {
-        id: 'st_vault_rag_modal_context_banner',
-        className: 'st-vault-rag-context-banner',
-    });
-    const bannerRow = makeNode('div', { className: 'st-vault-rag-banner-row' });
-    const tiersSummaryEl = makeNode('span', {
-        id: 'st_vault_rag_modal_tiers_summary',
-        className: 'st-vault-rag-banner-item',
-    });
-    const targetBannerEl = createBadge(document, {
-        id: 'st_vault_rag_modal_target_banner',
-        tone: 'accent',
-        className: 'st-vault-rag-target-banner',
-    });
-    const retrievalWrap = makeNode('span', { className: 'st-vault-rag-banner-retrieval' });
-    const retrievalSummaryEl = makeNode('span', {
-        id: 'st_vault_rag_modal_retrieval_summary',
-        className: 'st-vault-rag-banner-item',
-    });
-    const togglePreviewBtn = createButton(document, {
-        id: 'st_vault_rag_modal_toggle_preview_btn',
-        label: 'Last Retrieval',
-        variant: 'outline',
-        size: 'xs',
-        className: 'st-vault-rag-mini-btn',
-        attrs: { 'aria-expanded': 'false' },
-    });
-    retrievalWrap.appendChild?.(retrievalSummaryEl);
-    if (togglePreviewBtn) retrievalWrap.appendChild?.(togglePreviewBtn);
-    bannerRow.appendChild?.(tiersSummaryEl);
-    if (targetBannerEl) bannerRow.appendChild?.(targetBannerEl);
-    bannerRow.appendChild?.(retrievalWrap);
-
-    const modalPreview = createRetrievalPreview(document, {
-        id: 'st_vault_rag_modal_last_preview',
-        boxId: 'st_vault_rag_modal_last_preview_box',
-        hidden: true,
-        rows: 4,
-    });
-    const lastPreviewBox = modalPreview.root;
-    const lastPreviewEl = modalPreview.textareaEl;
-    const modalPinnedNoticeEl = createStatusLine(document, {
-        id: 'st_vault_rag_modal_pinned_notice',
-        className: 'st-vault-rag-pinned-notice',
-    });
-    if (modalPinnedNoticeEl) {
-        setElementHidden(modalPinnedNoticeEl, true);
-    }
-    contextBanner.appendChild?.(bannerRow);
-    if (modalPinnedNoticeEl) contextBanner.appendChild?.(modalPinnedNoticeEl);
-    if (lastPreviewBox) contextBanner.appendChild?.(lastPreviewBox);
-    modalEl.appendChild?.(contextBanner);
-
-    // Import Bar (Shared Molecule)
-    const modalImport = createImportToolbar(document, { layout: 'bar' });
-    if (modalImport.root) modalEl.appendChild?.(modalImport.root);
-    const modalImportMdInput = modalImport.mdInput;
-    const modalImportFolderInput = modalImport.folderInput;
-    const modalImportLorebookInput = modalImport.lorebookInput;
-    const modalImportActiveWiBtn = modalImport.activeWiBtn;
-
-    // Modal AI Compiler Disclosure (Shared Molecule)
-    const modalCompiler = createCompilerSection(document, {
-        layout: 'disclosure',
-        defaultApiUrl: DEFAULT_SETTINGS.compilerApiUrl,
-    });
-    if (modalCompiler.root) modalEl.appendChild?.(modalCompiler.root);
-    const modalCompilerSourceSelect = modalCompiler.sourceEl;
-    const modalCompilerCustomBox = modalCompiler.customBoxEl;
-    const modalCompilerUrlInput = modalCompiler.urlEl;
-    const modalTestCompilerBtn = modalCompiler.testBtnEl;
-    const modalCompileDocLabel = modalCompiler.compileLabelEl;
-    const modalCompileDocInput = modalCompiler.compileInputEl;
-    const modalCompileActiveNoteBtn = modalCompiler.compileActiveNoteBtnEl;
-    const modalMergeTargetSelect = modalCompiler.mergeTargetEl;
-    const modalMergeNoteBtn = modalCompiler.mergeNoteBtnEl;
-    const modalCompilerStatusEl = modalCompiler.statusEl;
-
-    // Inline Confirmation & Unsaved Guard Bar (Shared Molecule)
-    const confirmBarRes = createConfirmBar(document, {
-        id: 'st_vault_rag_modal_confirm_bar',
-        messageId: 'st_vault_rag_modal_confirm_message',
-        actions: [
-            {
-                id: 'st_vault_rag_modal_confirm_yes_btn',
-                label: 'Confirm Delete',
-                variant: 'destructive',
-                size: 'sm',
-                className: 'st-vault-rag-danger-btn',
-                hidden: true,
-            },
-            {
-                id: 'st_vault_rag_modal_confirm_no_btn',
-                label: 'Cancel',
-                variant: 'secondary',
-                size: 'sm',
-                hidden: true,
-            },
-            {
-                id: 'st_vault_rag_modal_guard_save_btn',
-                label: 'Save & Continue',
-                variant: 'primary',
-                size: 'sm',
-                className: 'st-vault-rag-primary-btn',
-                hidden: true,
-            },
-            {
-                id: 'st_vault_rag_modal_guard_discard_btn',
-                label: 'Discard Changes',
-                variant: 'destructive',
-                size: 'sm',
-                className: 'st-vault-rag-danger-btn',
-                hidden: true,
-            },
-            {
-                id: 'st_vault_rag_modal_guard_cancel_btn',
-                label: 'Keep Editing',
-                variant: 'secondary',
-                size: 'sm',
-                hidden: true,
-            },
-        ],
-    });
-    if (confirmBarRes.root) modalEl.appendChild?.(confirmBarRes.root);
-    const confirmBar = confirmBarRes.root;
-    const confirmMsgEl = confirmBarRes.messageEl;
-    const confirmYesBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_confirm_yes_btn');
-    const confirmNoBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_confirm_no_btn');
-    const guardSaveBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_save_btn');
-    const guardDiscardBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_discard_btn');
-    const guardCancelBtn = confirmBarRes.actionMap.get('st_vault_rag_modal_guard_cancel_btn');
-
-    // Master-Detail Workspace
-    const modalGrid = makeNode('div', { className: 'st-vault-rag-modal-grid' });
-    const leftPane = makeNode('div', { className: 'st-vault-rag-modal-pane' });
-    const filterInput = makeNode('input', {
-        id: 'st_vault_rag_modal_filter',
-        className: 'text_pole',
-        attrs: {
-            type: 'text',
-            placeholder: 'Filter notes by title or path...',
-            'aria-label': 'Filter notes by title or path',
-            autofocus: '',
-        },
-    });
-    const notesListEl = makeNode('div', {
-        id: 'st_vault_rag_modal_notes_list',
-        className: 'st-vault-rag-modal-notes-list',
-        attrs: { role: 'list' },
-    });
-    leftPane.appendChild?.(filterInput);
-    leftPane.appendChild?.(notesListEl);
-
-    const rightPane = makeNode('div', { className: 'st-vault-rag-modal-pane' });
-    const editorPathBar = makeNode('div', { className: 'st-vault-rag-modal-bar st-vault-rag-editor-path-bar' });
-    const notePathInput = makeNode('input', {
-        id: 'st_vault_rag_modal_note_path',
-        className: 'text_pole flex1',
-        attrs: {
-            type: 'text',
-            placeholder: 'folder/note-name.md',
-            'aria-label': 'Note relative path',
-        },
-    });
-    const dirtyBadgeEl = createBadge(document, {
-        id: 'st_vault_rag_modal_dirty_badge',
-        text: 'Ready',
-        tone: 'neutral',
-        state: 'ready',
-        live: 'polite',
-        className: 'st-vault-rag-dirty-badge',
-    });
-    editorPathBar.appendChild?.(notePathInput);
-    if (dirtyBadgeEl) editorPathBar.appendChild?.(dirtyBadgeEl);
-
-    const editorActionsBar = makeNode('div', { className: 'st-vault-rag-modal-bar st-vault-rag-editor-actions' });
-    const newNoteBtn = createButton(document, {
-        id: 'st_vault_rag_modal_new_note_btn',
-        label: 'New Note',
-        icon: 'fa-file-circle-plus',
-        variant: 'secondary',
-        size: 'sm',
-    });
-    const saveNoteBtn = createButton(document, {
-        id: 'st_vault_rag_modal_save_note_btn',
-        label: 'Save Note',
-        icon: 'fa-floppy-disk',
-        variant: 'primary',
-        size: 'sm',
-        className: 'st-vault-rag-primary-btn',
-        title: 'Save note (Ctrl+S / Cmd+S)',
-    });
-    const deleteNoteBtn = createButton(document, {
-        id: 'st_vault_rag_modal_delete_note_btn',
-        label: 'Delete Note',
-        icon: 'fa-trash',
-        variant: 'destructive',
-        size: 'sm',
-        className: 'st-vault-rag-danger-btn',
-        title: 'Delete active note',
-    });
-    if (newNoteBtn) editorActionsBar.appendChild?.(newNoteBtn);
-    if (saveNoteBtn) editorActionsBar.appendChild?.(saveNoteBtn);
-    if (deleteNoteBtn) editorActionsBar.appendChild?.(deleteNoteBtn);
-
-    const noteContentEl = makeNode('textarea', {
-        id: 'st_vault_rag_modal_note_content',
-        className: 'text_pole st-vault-rag-modal-editor',
-        attrs: {
-            'aria-label': 'Markdown note content',
-            placeholder: 'Select a note on the left, or click New Note to write a Markdown page...',
-        },
-    });
-    const modalStatusEl = createStatusLine(document, {
-        id: 'st_vault_rag_modal_status',
-        className: 'st-vault-rag-modal-status',
-    });
-
-    rightPane.appendChild?.(editorPathBar);
-    rightPane.appendChild?.(editorActionsBar);
-    rightPane.appendChild?.(noteContentEl);
-    if (modalStatusEl) rightPane.appendChild?.(modalStatusEl);
-
-    modalGrid.appendChild?.(leftPane);
-    modalGrid.appendChild?.(rightPane);
-    modalEl.appendChild?.(modalGrid);
-
     let currentVaultId = getTargetWriteVaultId(context);
     let currentNotes = [];
+    let notesRevision = 0;
+    let showAllNotes = false;
+    let filterDebounceTimer = null;
+    let lastMergeOptionsKey = '';
+    let activeTypeFilter = 'all';
+    let activeStateFilter = 'all';
+    let activeSortOrder = settings.modalSortOrder || 'smart';
+    let bodySearchQuery = '';
+    let bodySearchMatches = new Map();
+    let bodySearchTimer = null;
+    let bodySearchAbortController = null;
+    let userToggledIngestDetails = false;
+
+    if (sortSelect) {
+        sortSelect.value = activeSortOrder;
+    }
+
+    function cancelPendingBodySearch() {
+        if (bodySearchTimer) {
+            clearTimeout(bodySearchTimer);
+            bodySearchTimer = null;
+        }
+        if (bodySearchAbortController) {
+            try {
+                bodySearchAbortController.abort();
+            } catch {
+                // Ignore abort errors.
+            }
+            bodySearchAbortController = null;
+        }
+    }
+
+    function scheduleBodySearch(rawQuery) {
+        cancelPendingBodySearch();
+        const q = String(rawQuery ?? '').trim();
+        if (q.length < 2 || !currentVaultId || currentVaultId === 'none') {
+            bodySearchQuery = '';
+            bodySearchMatches = new Map();
+            return;
+        }
+        const targetVault = currentVaultId;
+        bodySearchTimer = setTimeout(async () => {
+            bodySearchTimer = null;
+            const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+            bodySearchAbortController = ctrl;
+            try {
+                const resp = await fetch(`${PLUGIN_BASE}/notes/search`, {
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                    ...(ctrl ? { signal: ctrl.signal } : {}),
+                    body: JSON.stringify({
+                        vaultId: targetVault,
+                        query: q,
+                        ...getEmbedderPayload(getSettings()),
+                    }),
+                });
+                if (!resp?.ok) return;
+                const data = await resp.json();
+                if (
+                    targetVault !== currentVaultId
+                    || String(filterInput?.value ?? '').trim() !== q
+                ) {
+                    return;
+                }
+                const nextMap = new Map();
+                for (const m of (Array.isArray(data?.matches) ? data.matches : [])) {
+                    const rel = String(m?.rel_path ?? '').trim();
+                    if (!rel) continue;
+                    nextMap.set(rel, {
+                        score: Number(m.score ?? 1) || 1,
+                        snippet: String(m.snippet ?? ''),
+                        headingPath: String(m.heading_path ?? ''),
+                    });
+                }
+                bodySearchQuery = q;
+                bodySearchMatches = nextMap;
+                renderNotesList();
+            } catch (err) {
+                if (!isAbortError(err)) {
+                    // Non-fatal: client metadata filter still works seamlessly.
+                }
+            } finally {
+                if (bodySearchAbortController === ctrl) {
+                    bodySearchAbortController = null;
+                }
+            }
+        }, 110);
+    }
+
+    function syncIngestDisclosureDefault() {
+        const ingestRoot = modalIngest?.root;
+        if (!ingestRoot) return;
+        if (isCompilerRunning) {
+            ingestRoot.open = true;
+            return;
+        }
+        if (userToggledIngestDetails) {
+            return;
+        }
+        ingestRoot.open = currentNotes.length === 0;
+    }
+
+    function syncBrowserFilterOptions() {
+        const total = currentNotes.length;
+        if (typeFilterSelect && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            const countsByCat = new Map();
+            const labelsByCat = new Map();
+            for (const note of currentNotes) {
+                const cat = classifyNoteCategory(note);
+                countsByCat.set(cat.key, (countsByCat.get(cat.key) || 0) + 1);
+                labelsByCat.set(cat.key, cat.label);
+            }
+
+            const orderedEntries = [];
+            for (const [canonKey, canonLabel] of CANONICAL_NOTE_CATEGORIES) {
+                const c = countsByCat.get(canonKey) || 0;
+                if (c > 0 || activeTypeFilter === canonKey) {
+                    orderedEntries.push([canonKey, `${canonLabel} (${c})`]);
+                }
+                countsByCat.delete(canonKey);
+            }
+            const extraKeys = [...countsByCat.keys()].sort((a, b) =>
+                naturalCompare(labelsByCat.get(a) || a, labelsByCat.get(b) || b),
+            );
+            for (const key of extraKeys) {
+                const c = countsByCat.get(key) || 0;
+                orderedEntries.push([key, `${labelsByCat.get(key) || key} (${c})`]);
+            }
+            if (
+                activeTypeFilter !== 'all'
+                && !orderedEntries.some(([k]) => k === activeTypeFilter)
+            ) {
+                orderedEntries.push([activeTypeFilter, `${activeTypeFilter} (0)`]);
+            }
+
+            clearElementChildren(typeFilterSelect);
+            const sink = typeof document.createDocumentFragment === 'function'
+                ? document.createDocumentFragment()
+                : typeFilterSelect;
+            const allLabel = total > 0 ? `All Types (${total})` : 'All Types';
+            for (const [val, label] of [['all', allLabel], ...orderedEntries]) {
+                const opt = document.createElement('option');
+                if (!opt) continue;
+                opt.value = val;
+                opt.textContent = label;
+                if (val === activeTypeFilter) opt.selected = true;
+                sink.appendChild?.(opt);
+            }
+            if (sink !== typeFilterSelect) {
+                typeFilterSelect.appendChild?.(sink);
+            }
+            typeFilterSelect.value = activeTypeFilter;
+        }
+
+        if (stateFilterSelect && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            let activeCount = 0;
+            let pinnedCount = 0;
+            let mutedCount = 0;
+            let secretCount = 0;
+            for (const note of currentNotes) {
+                const isMuted = Boolean(note?.disabled) || note?.ragEnabled === false;
+                if (isMuted) mutedCount += 1;
+                else activeCount += 1;
+                if (Boolean(note?.pinned) && !isMuted) pinnedCount += 1;
+                if (String(note?.visibility ?? '').trim().toLowerCase() === 'secret') secretCount += 1;
+            }
+            const stateOptions = total > 0
+                ? [
+                    ['all', 'All States'],
+                    ['active', `Active (${activeCount})`],
+                    ['pinned', `Pinned (${pinnedCount})`],
+                    ['muted', `Muted (${mutedCount})`],
+                    ['secret', `Secret (${secretCount})`],
+                ]
+                : [
+                    ['all', 'All States'],
+                    ['active', 'Active'],
+                    ['pinned', 'Pinned'],
+                    ['muted', 'Muted'],
+                    ['secret', 'Secret'],
+                ];
+            clearElementChildren(stateFilterSelect);
+            for (const [val, label] of stateOptions) {
+                const opt = document.createElement('option');
+                if (!opt) continue;
+                opt.value = val;
+                opt.textContent = label;
+                if (val === activeStateFilter) opt.selected = true;
+                stateFilterSelect.appendChild?.(opt);
+            }
+            stateFilterSelect.value = activeStateFilter;
+        }
+    }
+
+    function resetAllBrowserFilters({ focusSearch = false } = {}) {
+        cancelPendingBodySearch();
+        bodySearchQuery = '';
+        bodySearchMatches = new Map();
+        activeTypeFilter = 'all';
+        activeStateFilter = 'all';
+        showAllNotes = false;
+        if (filterInput) filterInput.value = '';
+        if (typeFilterSelect) typeFilterSelect.value = 'all';
+        if (stateFilterSelect) stateFilterSelect.value = 'all';
+        syncBrowserFilterOptions();
+        renderNotesList();
+        if (focusSearch) {
+            filterInput?.focus?.();
+        }
+    }
     let modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
     const pinInFlightRelPaths = new Set();
     let baselinePath = '';
@@ -2446,11 +3386,355 @@ async function openVaultManagerModal() {
     let pendingConfirmAction = null;
     let activePopup = null;
     let bypassClosingGuard = false;
+    let currentEditorMode = ALLOWED_MODAL_EDITOR_MODES.has(settings.modalEditorMode)
+        ? settings.modalEditorMode
+        : 'read';
+    let activeYamlValid = true;
+    let activeYamlError = '';
+    let seededExtraProperties = {};
+    let seededId = '';
+    let lastCanonicalRawContent = '';
+    let activeParsed = inspectMarkdownNoteClient({ content: '' });
+    let activeOutgoingLinks = [];
+    let activeBacklinks = [];
+    let vaultTargets = [];
+    let isSyncingCanonical = false;
+    let tabIndentBypassed = false;
 
     const isEditorDirty = () => (
         String(notePathInput?.value ?? '') !== baselinePath
         || String(noteContentEl?.value ?? '') !== baselineContent
     );
+
+    function clonePlainObject(obj) {
+        if (!obj || typeof obj !== 'object') return {};
+        try {
+            return JSON.parse(JSON.stringify(obj));
+        } catch {
+            return { ...obj };
+        }
+    }
+
+    function normalizeClientKey(raw) {
+        return String(raw ?? '')
+            .normalize('NFC')
+            .trim()
+            .replace(/^\[\[|\]\]$/g, '')
+            .split('|')[0]
+            .split('#')[0]
+            .trim()
+            .replace(/\\/g, '/')
+            .split('/')
+            .pop()
+            .replace(/\.md$/i, '')
+            .replace(/[’']/g, "'")
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+    }
+
+    function buildVaultTargetsFallback() {
+        return (Array.isArray(currentNotes) ? currentNotes : [])
+            .filter(n => n?.rel_path)
+            .map(n => ({
+                relPath: String(n.rel_path),
+                title: String(n.title || n.rel_path),
+                entityType: String(n.entity_type || 'note'),
+                aliases: Array.isArray(n.aliases) ? [...n.aliases] : [],
+                visibility: String(n.visibility || 'public'),
+            }));
+    }
+
+    function getEffectiveVaultTargets() {
+        return vaultTargets.length > 0 ? vaultTargets : buildVaultTargetsFallback();
+    }
+
+    function computeLiveOutgoingLinks(parsed) {
+        const targets = getEffectiveVaultTargets();
+        const byKey = new Map();
+        for (const t of targets) {
+            const keys = [
+                normalizeClientKey(t.title),
+                normalizeClientKey(t.relPath),
+                ...(Array.isArray(t.aliases) ? t.aliases.map(normalizeClientKey) : []),
+            ].filter(Boolean);
+            for (const k of keys) {
+                if (!byKey.has(k)) byKey.set(k, t);
+            }
+        }
+
+        const out = [];
+        const seen = new Set();
+        const addLink = (rawTarget, relationType = 'mentions') => {
+            const cleanTarget = String(rawTarget ?? '').split('|')[0].split('#')[0].trim();
+            if (!cleanTarget) return;
+            const key = normalizeClientKey(cleanTarget);
+            if (!key) return;
+            const rel = String(relationType || 'mentions').trim().toLowerCase() || 'mentions';
+            const dedupe = `${key}::${rel}`;
+            if (seen.has(dedupe)) return;
+            seen.add(dedupe);
+            const match = byKey.get(key) || null;
+            out.push({
+                targetRaw: cleanTarget,
+                targetKey: key,
+                relationType: rel,
+                resolved: Boolean(match),
+                targetRelPath: match?.relPath || null,
+                targetTitle: match?.title || null,
+                targetEntityType: match?.entityType || null,
+            });
+        };
+
+        for (const r of (Array.isArray(parsed?.properties?.relations) ? parsed.properties.relations : [])) {
+            addLink(r.target, r.predicate || 'related');
+        }
+
+        const body = String(parsed?.body ?? '');
+        const lines = body.replace(/\r\n/g, '\n').split('\n');
+        let inFence = false;
+        let fenceChar = '';
+        let fenceLen = 0;
+        for (const line of lines) {
+            const openM = !inFence ? line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/) : null;
+            if (!inFence && openM && !(openM[1][0] === '`' && openM[2].includes('`'))) {
+                inFence = true;
+                fenceChar = openM[1][0];
+                fenceLen = openM[1].length;
+                continue;
+            }
+            if (inFence) {
+                const closeM = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+                if (closeM && closeM[1][0] === fenceChar && closeM[1].length >= fenceLen) {
+                    inFence = false;
+                }
+                continue;
+            }
+            const noInlineCode = line.replace(/`[^`]*`/g, ' ');
+            for (const m of noInlineCode.matchAll(/(?<!!)\[\[([^\]\n]+)\]\]/g)) {
+                addLink(m[1], 'mentions');
+            }
+        }
+        return out;
+    }
+
+    function refreshIdeTelemetryAndJumper(parsed) {
+        const sections = Array.isArray(parsed?.sections) ? parsed.sections : [];
+        const totalTokens = Math.max(0, Number(parsed?.totalTokens ?? 0) || 0);
+        const hasOversized = sections.some(s => Boolean(s?.isOversizedSplit));
+
+        if (ideTelemetryEl) {
+            const secWord = sections.length === 1 ? 'section' : 'sections';
+            const warnNote = hasOversized ? ' \u00B7 oversized split' : '';
+            setStatusElementState(
+                ideTelemetryEl,
+                `${sections.length} ${secWord} \u00B7 ~${totalTokens} tok${warnNote}`,
+                hasOversized ? 'warning' : 'neutral',
+            );
+        }
+
+        if (ideSectionJumper && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+            const outline = extractHeadingOutlineClient(String(parsed?.body ?? ''));
+            clearElementChildren(ideSectionJumper);
+            const placeholderOpt = document.createElement('option');
+            if (placeholderOpt) {
+                placeholderOpt.value = '';
+                placeholderOpt.textContent = outline.length > 0 ? `Sections (${outline.length})...` : 'No sections';
+                ideSectionJumper.appendChild?.(placeholderOpt);
+            }
+            for (const h of outline) {
+                const opt = document.createElement('option');
+                if (!opt) continue;
+                opt.value = String(h.lineIndex);
+                const indent = h.level > 1 ? '\u00A0\u00A0'.repeat(Math.min(3, h.level - 1)) : '';
+                opt.textContent = `${indent}${h.text}`;
+                ideSectionJumper.appendChild?.(opt);
+            }
+            ideSectionJumper.value = '';
+        }
+    }
+
+    function refreshReaderView() {
+        if (!readerView?.render) return;
+        const currentRel = String(notePathInput?.value ?? loadedRelPath ?? '').trim();
+        const isUnmodifiedLoaded = Boolean(loadedRelPath && currentRel === loadedRelPath && String(noteContentEl?.value ?? '') === baselineContent);
+        const outgoing = isUnmodifiedLoaded && activeOutgoingLinks.length > 0
+            ? activeOutgoingLinks
+            : computeLiveOutgoingLinks(activeParsed);
+        readerView.render({
+            relPath: currentRel,
+            parsed: activeParsed,
+            outgoingLinks: outgoing,
+            backlinks: activeBacklinks,
+            vaultTargets: getEffectiveVaultTargets(),
+        });
+    }
+
+    function syncRawYamlWarningUi() {
+        if (activeYamlValid) {
+            setElementHidden(rawYamlWarningEl, true);
+            modeBarRes?.setModeDisabled?.('read', false, 'Read rendered wiki view (Ctrl+E to toggle)');
+            modeBarRes?.setModeDisabled?.('edit', false, 'Edit structured properties and Markdown body (Ctrl+E to toggle)');
+            return;
+        }
+        const errDetail = activeYamlError ? `: ${activeYamlError}` : '';
+        setStatusElementState(
+            rawYamlWarningEl,
+            `Malformed YAML frontmatter${errDetail}. Fix YAML syntax in Raw .md to unlock Read and Edit modes.`,
+            'warning',
+        );
+        setElementHidden(rawYamlWarningEl, false);
+        modeBarRes?.setModeDisabled?.('read', true, 'Fix malformed YAML frontmatter in Raw .md first');
+        modeBarRes?.setModeDisabled?.('edit', true, 'Fix malformed YAML frontmatter in Raw .md first');
+    }
+
+    function setWorkbenchMode(nextMode, { persist = false } = {}) {
+        let targetMode = ALLOWED_MODAL_EDITOR_MODES.has(nextMode) ? nextMode : 'read';
+        let shouldPersist = Boolean(persist);
+        if (!activeYamlValid && targetMode !== 'raw') {
+            targetMode = 'raw';
+            shouldPersist = false;
+        }
+        currentEditorMode = targetMode;
+        modeBarRes?.setMode?.(targetMode);
+        setElementHidden(readerPaneEl, targetMode !== 'read');
+        setElementHidden(editPaneEl, targetMode !== 'edit');
+        setElementHidden(noteContentEl, targetMode !== 'raw');
+        if (targetMode === 'read') {
+            autocomplete?.close?.();
+            refreshReaderView();
+        } else if (targetMode === 'raw') {
+            autocomplete?.close?.();
+        }
+        if (shouldPersist && activeYamlValid) {
+            const liveSettings = getSettings();
+            liveSettings.modalEditorMode = targetMode;
+            saveSettingsDebounced();
+        }
+    }
+
+    function syncCanonicalFromEdit() {
+        if (isSyncingCanonical || !activeYamlValid) return;
+        isSyncingCanonical = true;
+        try {
+            const props = propsPanel?.getProperties?.() || {};
+            const body = String(bodyEditorEl?.value ?? '');
+            const composed = composeMarkdownNoteClient({
+                existingRawContent: lastCanonicalRawContent,
+                properties: {
+                    ...props,
+                    id: seededId,
+                    extraProperties: seededExtraProperties,
+                },
+                body,
+                seededExtraProperties,
+                seededId,
+            });
+            if (noteContentEl) {
+                noteContentEl.value = composed.content;
+            }
+            lastCanonicalRawContent = composed.content;
+            activeParsed = composed.parsed;
+            refreshIdeTelemetryAndJumper(activeParsed);
+            if (currentEditorMode === 'read') {
+                refreshReaderView();
+            }
+            syncDirtyBadge();
+            syncModalActionStates();
+        } finally {
+            isSyncingCanonical = false;
+        }
+    }
+
+    function syncFromCanonicalInput({ forceRawOnInvalid = true } = {}) {
+        if (isSyncingCanonical) return;
+        isSyncingCanonical = true;
+        try {
+            const raw = String(noteContentEl?.value ?? '');
+            const rel = String(notePathInput?.value ?? loadedRelPath ?? 'note.md').trim() || 'note.md';
+            const inspected = inspectMarkdownNoteClient({
+                relPath: rel,
+                content: raw,
+                maxSectionTokens: 320,
+            });
+            activeParsed = inspected;
+            activeYamlValid = Boolean(inspected.yamlValid);
+            activeYamlError = String(inspected.yamlError || '');
+            if (activeYamlValid) {
+                lastCanonicalRawContent = raw;
+                seededExtraProperties = clonePlainObject(inspected.properties?.extraProperties);
+                seededId = String(inspected.properties?.id || '');
+                propsPanel?.setProperties?.(inspected.properties);
+                if (bodyEditorEl) {
+                    bodyEditorEl.value = inspected.body;
+                }
+            }
+            syncRawYamlWarningUi();
+            if (!activeYamlValid && forceRawOnInvalid && currentEditorMode !== 'raw') {
+                setWorkbenchMode('raw', { persist: false });
+            }
+            refreshIdeTelemetryAndJumper(activeParsed);
+            if (currentEditorMode === 'read') {
+                refreshReaderView();
+            }
+            syncDirtyBadge();
+            syncModalActionStates();
+        } finally {
+            isSyncingCanonical = false;
+        }
+    }
+
+    function createMissingNoteStub(targetRaw) {
+        closeConfirmBar();
+        autocomplete?.close?.();
+        const rawLabel = String(targetRaw ?? '').split('|')[0].split('#')[0].trim() || 'Untitled Note';
+        const slug = rawLabel
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '') || 'untitled-note';
+        const stubPath = `${slug}.md`;
+
+        baselinePath = '';
+        baselineContent = '';
+        loadedRelPath = '';
+        lastCanonicalRawContent = '';
+        seededId = '';
+        seededExtraProperties = {};
+        activeYamlValid = true;
+        activeYamlError = '';
+        activeOutgoingLinks = [];
+        activeBacklinks = [];
+
+        isSyncingCanonical = true;
+        try {
+            if (notePathInput) notePathInput.value = stubPath;
+            propsPanel?.setProperties?.({
+                title: rawLabel,
+                type: 'note',
+                visibility: 'public',
+                knownBy: [],
+                aliases: [],
+                tags: [],
+                relations: [],
+                summary: '',
+                rag: true,
+                constant: false,
+                extraKeys: [],
+            });
+            if (bodyEditorEl) {
+                bodyEditorEl.value = `# ${rawLabel}\n\n`;
+            }
+        } finally {
+            isSyncingCanonical = false;
+        }
+
+        syncRawYamlWarningUi();
+        syncCanonicalFromEdit();
+        setWorkbenchMode('edit', { persist: false });
+        renderNotesList();
+        renderMergeTargetOptions();
+        bodyEditorEl?.focus?.();
+        setModalStatus(`Drafting new note '${stubPath}'. Press Ctrl+S or click Save Note to save.`, 'neutral');
+    }
 
     function setModalStatus(msg, state = 'neutral') {
         setStatusElementState(modalStatusEl, msg, state);
@@ -2483,8 +3767,13 @@ async function openVaultManagerModal() {
         dirtyBadgeEl.textContent = label;
     }
 
-    function renderMergeTargetOptions() {
+    function renderMergeTargetOptions({ force = false } = {}) {
         if (!modalMergeTargetSelect) return;
+        const nextKey = `${notesRevision}::${loadedRelPath}`;
+        if (!force && nextKey === lastMergeOptionsKey) {
+            return;
+        }
+        lastMergeOptionsKey = nextKey;
         const prevSelected = String(modalMergeTargetSelect.value ?? '').trim();
         clearElementChildren(modalMergeTargetSelect);
         if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
@@ -2503,13 +3792,17 @@ async function openVaultManagerModal() {
                 return aLabel.localeCompare(bLabel);
             });
 
+        const optionSink = typeof document.createDocumentFragment === 'function'
+            ? document.createDocumentFragment()
+            : modalMergeTargetSelect;
+
         const placeholderOpt = document.createElement('option');
         if (placeholderOpt) {
             placeholderOpt.value = '';
             placeholderOpt.textContent = candidates.length === 0
                 ? '(No other notes in vault)'
                 : '(Select target note...)';
-            modalMergeTargetSelect.appendChild?.(placeholderOpt);
+            optionSink.appendChild?.(placeholderOpt);
         }
 
         let matchedPrev = false;
@@ -2529,7 +3822,10 @@ async function openVaultManagerModal() {
                 opt.selected = true;
                 matchedPrev = true;
             }
-            modalMergeTargetSelect.appendChild?.(opt);
+            optionSink.appendChild?.(opt);
+        }
+        if (optionSink !== modalMergeTargetSelect) {
+            modalMergeTargetSelect.appendChild?.(optionSink);
         }
         modalMergeTargetSelect.value = matchedPrev ? prevSelected : '';
     }
@@ -2553,13 +3849,13 @@ async function openVaultManagerModal() {
             modalCompileActiveNoteBtn.classList?.toggle?.('is-disabled', shouldDisable);
             modalCompileActiveNoteBtn.classList?.toggle?.('st-vault-rag-btn-disabled', shouldDisable);
             modalCompileActiveNoteBtn.setAttribute?.('aria-disabled', shouldDisable ? 'true' : 'false');
-            let nextTitle = `Split '${loadedRelPath}' into cross-linked Obsidian wiki pages and mute the original source note`;
+            let nextTitle = `Split '${loadedRelPath}' into cross-linked wiki pages and mute the original source note`;
             if (!readiness.ready) {
                 nextTitle = readiness.message;
             } else if (isCompilerRunning) {
                 nextTitle = 'AI Wiki Compiler is currently running...';
             } else if (!hasSavedNote) {
-                nextTitle = 'Select an existing non-empty note on the left to split it into cross-linked Obsidian wiki pages';
+                nextTitle = 'Select an existing non-empty note on the left to split it into cross-linked wiki pages';
             } else if (isPathRenamed) {
                 nextTitle = 'Save or discard your note path rename before splitting this note';
             }
@@ -2847,9 +4143,92 @@ async function openVaultManagerModal() {
 
     async function loadNoteIntoEditor(relPath) {
         closeConfirmBar();
+        autocomplete?.close?.();
         try {
             setModalStatus(`Loading ${relPath}...`, 'neutral');
-            const resp = await fetch(`${PLUGIN_BASE}/notes/read`, {
+            const payload = JSON.stringify({
+                vaultId: currentVaultId,
+                relPath,
+                ...getEmbedderPayload(getSettings()),
+            });
+            let data = null;
+            let resp = await fetch(`${PLUGIN_BASE}/notes/inspect`, {
+                method: 'POST',
+                headers: getRequestHeaders(),
+                body: payload,
+            });
+            if (resp.ok) {
+                data = await resp.json();
+            }
+            if (!resp.ok || !data?.parsed) {
+                resp = await fetch(`${PLUGIN_BASE}/notes/read`, {
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                    body: payload,
+                });
+                if (!resp.ok) {
+                    throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
+                }
+                data = await resp.json();
+            }
+            const savedPath = data.relPath || relPath;
+            const savedContent = data.content ?? '';
+            const serverParsed = data.parsed && typeof data.parsed === 'object' ? data.parsed : null;
+            const parsed = serverParsed || inspectMarkdownNoteClient({
+                relPath: savedPath,
+                content: savedContent,
+                maxSectionTokens: 320,
+            });
+
+            isSyncingCanonical = true;
+            try {
+                if (notePathInput) notePathInput.value = savedPath;
+                if (noteContentEl) noteContentEl.value = savedContent;
+                baselinePath = savedPath;
+                baselineContent = savedContent;
+                loadedRelPath = savedPath;
+                lastCanonicalRawContent = savedContent;
+                seededExtraProperties = clonePlainObject(parsed.properties?.extraProperties);
+                seededId = String(parsed.properties?.id || '');
+                activeParsed = parsed;
+                // Server yamlValid === true takes precedence over stricter client checks.
+                activeYamlValid = serverParsed ? Boolean(serverParsed.yamlValid) : Boolean(parsed.yamlValid);
+                activeYamlError = String(parsed.yamlError || '');
+                if (Array.isArray(data.vaultTargets)) {
+                    vaultTargets = data.vaultTargets;
+                }
+                activeOutgoingLinks = Array.isArray(data.outgoingLinks) ? data.outgoingLinks : [];
+                activeBacklinks = Array.isArray(data.backlinks) ? data.backlinks : [];
+
+                if (activeYamlValid) {
+                    propsPanel?.setProperties?.(parsed.properties);
+                    if (bodyEditorEl) {
+                        bodyEditorEl.value = parsed.body ?? '';
+                    }
+                }
+            } finally {
+                isSyncingCanonical = false;
+            }
+
+            syncRawYamlWarningUi();
+            refreshIdeTelemetryAndJumper(activeParsed);
+            const preferredMode = getSettings().modalEditorMode || 'read';
+            setWorkbenchMode(activeYamlValid ? preferredMode : 'raw', { persist: false });
+            renderNotesList();
+            renderMergeTargetOptions();
+            syncDirtyBadge();
+            syncModalActionStates();
+            setModalStatus(`Loaded ${savedPath}.`, activeYamlValid ? 'neutral' : 'warning');
+        } catch (err) {
+            setModalStatus(`Read failed: ${err.message}`, 'error');
+            notifyToast('error', `Read failed: ${err.message}`);
+        }
+    }
+
+    async function refreshActiveNoteInspectMeta(relPath) {
+        if (!relPath || !currentVaultId || currentVaultId === 'none') return;
+        try {
+            const resp = await fetch(`${PLUGIN_BASE}/notes/inspect`, {
                 method: 'POST',
                 headers: getRequestHeaders(),
                 body: JSON.stringify({
@@ -2858,44 +4237,66 @@ async function openVaultManagerModal() {
                     ...getEmbedderPayload(getSettings()),
                 }),
             });
-            if (!resp.ok) {
-                throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
-            }
+            if (!resp.ok) return;
             const data = await resp.json();
-            const savedPath = data.relPath || relPath;
-            const savedContent = data.content ?? '';
-            if (notePathInput) notePathInput.value = savedPath;
-            if (noteContentEl) noteContentEl.value = savedContent;
-            baselinePath = savedPath;
-            baselineContent = savedContent;
-            loadedRelPath = savedPath;
-            renderNotesList();
-            renderMergeTargetOptions();
-            syncDirtyBadge();
-            syncModalActionStates();
-            setModalStatus(`Loaded ${savedPath}.`, 'neutral');
-        } catch (err) {
-            setModalStatus(`Read failed: ${err.message}`, 'error');
-            notifyToast('error', `Read failed: ${err.message}`);
+            if (Array.isArray(data.vaultTargets)) {
+                vaultTargets = data.vaultTargets;
+            }
+            if (loadedRelPath === (data.relPath || relPath) && !isEditorDirty()) {
+                activeOutgoingLinks = Array.isArray(data.outgoingLinks) ? data.outgoingLinks : [];
+                activeBacklinks = Array.isArray(data.backlinks) ? data.backlinks : [];
+                if (data.parsed && typeof data.parsed === 'object') {
+                    activeParsed = data.parsed;
+                    seededExtraProperties = clonePlainObject(data.parsed.properties?.extraProperties);
+                    seededId = String(data.parsed.properties?.id || '');
+                }
+                if (currentEditorMode === 'read') {
+                    refreshReaderView();
+                }
+            }
+        } catch {
+            // Non-fatal background metadata refresh.
         }
     }
 
     function startNewNoteDraft() {
         closeConfirmBar();
-        if (notePathInput) {
-            notePathInput.value = '';
-            notePathInput.focus?.();
+        autocomplete?.close?.();
+        const templateParsed = inspectMarkdownNoteClient({ content: NEW_NOTE_TEMPLATE });
+        isSyncingCanonical = true;
+        try {
+            if (notePathInput) {
+                notePathInput.value = '';
+            }
+            if (noteContentEl) {
+                noteContentEl.value = NEW_NOTE_TEMPLATE;
+            }
+            baselinePath = '';
+            baselineContent = NEW_NOTE_TEMPLATE;
+            loadedRelPath = '';
+            lastCanonicalRawContent = NEW_NOTE_TEMPLATE;
+            seededExtraProperties = {};
+            seededId = '';
+            activeParsed = templateParsed;
+            activeYamlValid = true;
+            activeYamlError = '';
+            activeOutgoingLinks = [];
+            activeBacklinks = [];
+            propsPanel?.setProperties?.(templateParsed.properties);
+            if (bodyEditorEl) {
+                bodyEditorEl.value = templateParsed.body ?? '';
+            }
+        } finally {
+            isSyncingCanonical = false;
         }
-        if (noteContentEl) {
-            noteContentEl.value = NEW_NOTE_TEMPLATE;
-        }
-        baselinePath = '';
-        baselineContent = NEW_NOTE_TEMPLATE;
-        loadedRelPath = '';
+        syncRawYamlWarningUi();
+        refreshIdeTelemetryAndJumper(activeParsed);
+        setWorkbenchMode('edit', { persist: false });
         renderNotesList();
         renderMergeTargetOptions();
         syncDirtyBadge();
         syncModalActionStates();
+        notePathInput?.focus?.();
         setModalStatus('Enter a .md path (e.g. lore/new-note.md) and press Ctrl+S or click Save Note.', 'neutral');
     }
 
@@ -2956,14 +4357,35 @@ async function openVaultManagerModal() {
     function renderNotesList() {
         if (!notesListEl) return;
         clearElementChildren(notesListEl);
-        const query = String(filterInput?.value ?? '').trim().toLowerCase();
-        const filtered = query
-            ? currentNotes.filter(n =>
-                String(n.rel_path ?? '').toLowerCase().includes(query)
-                || String(n.title ?? '').toLowerCase().includes(query)
-                || String(n.entity_type ?? '').toLowerCase().includes(query),
-            )
-            : currentNotes;
+        const rawQuery = String(filterInput?.value ?? '').trim();
+        const hasSearchQuery = rawQuery.length > 0;
+        const hasNonDefaultFilters = hasSearchQuery || activeTypeFilter !== 'all' || activeStateFilter !== 'all';
+
+        setElementHidden(filterClearBtn, !hasSearchQuery);
+        setElementHidden(resetFiltersBtn, !hasNonDefaultFilters || currentNotes.length === 0);
+
+        const activeBodyMap = hasSearchQuery && bodySearchQuery.toLowerCase() === rawQuery.toLowerCase()
+            ? bodySearchMatches
+            : null;
+        const filteredEntries = filterAndSortVaultNotes(currentNotes, {
+            query: rawQuery,
+            typeFilter: activeTypeFilter,
+            stateFilter: activeStateFilter,
+            sortOrder: activeSortOrder,
+            bodyMatches: activeBodyMap,
+        });
+
+        if (notesCountEl) {
+            const total = currentNotes.length;
+            const matchCount = filteredEntries.length;
+            if (total === 0) {
+                notesCountEl.textContent = '0 notes';
+            } else if (hasNonDefaultFilters) {
+                notesCountEl.textContent = `${matchCount} of ${total} ${total === 1 ? 'note' : 'notes'}`;
+            } else {
+                notesCountEl.textContent = `${total} ${total === 1 ? 'note' : 'notes'}`;
+            }
+        }
 
         if (currentNotes.length === 0) {
             const displayVault = currentVaultId && currentVaultId !== 'none'
@@ -2972,7 +4394,7 @@ async function openVaultManagerModal() {
             const emptyCard = createEmptyStateCard(document, {
                 id: 'st_vault_rag_modal_empty_state',
                 title: 'This vault has no notes yet',
-                description: `Create a Markdown note or import .md/.txt/.pdf/.docx files, an Obsidian folder, or a SillyTavern Lorebook into '${displayVault}'.`,
+                description: `Create a Markdown note or import .md/.txt/.pdf/.docx files, a Markdown or Obsidian folder, or a SillyTavern Lorebook into '${displayVault}'.`,
                 actions: [
                     {
                         id: 'st_vault_rag_modal_empty_new_note_btn',
@@ -3003,7 +4425,7 @@ async function openVaultManagerModal() {
                     },
                     {
                         id: 'st_vault_rag_modal_empty_import_folder_btn',
-                        label: 'Import Obsidian Folder',
+                        label: 'Import Markdown Folder',
                         icon: 'fa-folder-open',
                         variant: 'secondary',
                         size: 'sm',
@@ -3025,24 +4447,20 @@ async function openVaultManagerModal() {
             return;
         }
 
-        if (filtered.length === 0) {
+        if (filteredEntries.length === 0) {
             const mismatchBox = makeNode('div', { className: 'st-vault-rag-filter-empty' });
             const emptyMsg = createStatusLine(document, {
-                text: 'No notes match the filter.',
+                text: 'No notes match the current search or filters.',
                 className: 'st-vault-rag-modal-status',
             });
             const clearBtn = createButton(document, {
                 id: 'st_vault_rag_modal_clear_filter_btn',
-                label: 'Clear filter',
+                label: 'Clear filters',
                 variant: 'outline',
                 size: 'xs',
                 className: 'st-vault-rag-mini-btn',
                 onClick: () => {
-                    if (filterInput) {
-                        filterInput.value = '';
-                        filterInput.focus?.();
-                    }
-                    renderNotesList();
+                    resetAllBrowserFilters({ focusSearch: true });
                 },
             });
             if (emptyMsg) mismatchBox.appendChild?.(emptyMsg);
@@ -3051,12 +4469,21 @@ async function openVaultManagerModal() {
             return;
         }
 
-        for (const note of filtered) {
+        const visibleEntries = !showAllNotes && filteredEntries.length > NOTE_LIST_RENDER_CAP
+            ? filteredEntries.slice(0, NOTE_LIST_RENDER_CAP)
+            : filteredEntries;
+        const rowSink = typeof document.createDocumentFragment === 'function'
+            ? document.createDocumentFragment()
+            : notesListEl;
+
+        for (const entry of visibleEntries) {
+            const { note, bodySnippet } = entry;
             const relPath = String(note.rel_path ?? '');
             const isActive = Boolean(loadedRelPath && relPath === loadedRelPath);
             const rowRes = createNoteRow(document, {
                 note,
                 isActive,
+                bodySnippet,
                 onToggle: async (_ev, { relPath: targetRel, toggleEl, pinEl, root: rowRoot }) => {
                     const nextDisabled = !toggleEl.checked;
                     try {
@@ -3075,11 +4502,16 @@ async function openVaultManagerModal() {
                         }
                         const data = await resp.json();
                         note.disabled = Boolean(data.disabled);
+                        notesRevision += 1;
                         rowRoot?.classList?.toggle?.('is-disabled', note.disabled);
                         toggleEl.checked = !note.disabled;
                         syncNoteRowPinControl(pinEl, note, { busy: pinInFlightRelPaths.has(targetRel) });
                         updateModalPinnedSummaryFromResponse(data);
-                        renderMergeTargetOptions();
+                        syncBrowserFilterOptions();
+                        if (activeStateFilter !== 'all' || activeSortOrder === 'pinned_first') {
+                            renderNotesList();
+                        }
+                        renderMergeTargetOptions({ force: true });
                         syncModalCompileActiveNoteUi();
                         setModalStatus(`${targetRel}: ${note.disabled ? 'disabled' : 'enabled'} for RAG.`, 'neutral');
                         void refreshDrawerPinnedSummary();
@@ -3120,6 +4552,10 @@ async function openVaultManagerModal() {
                         if (note.pinned && maxContext > 0 && (estTokens / maxContext) >= 0.80 && notice?.text) {
                             notifyToast('warning', notice.text);
                         }
+                        syncBrowserFilterOptions();
+                        if (activeStateFilter === 'pinned' || activeSortOrder === 'pinned_first') {
+                            renderNotesList();
+                        }
                         setModalStatus(
                             `${targetRel}: ${note.pinned ? 'pinned as Always Active' : 'unpinned from Always Active'}.`,
                             'neutral',
@@ -3145,18 +4581,47 @@ async function openVaultManagerModal() {
                 },
             });
             if (rowRes.root) {
-                notesListEl.appendChild?.(rowRes.root);
+                rowSink.appendChild?.(rowRes.root);
             }
+        }
+
+        if (visibleEntries.length < filteredEntries.length) {
+            const showAllBtn = createButton(document, {
+                id: 'st_vault_rag_modal_show_all_notes_btn',
+                label: `Showing ${visibleEntries.length} of ${filteredEntries.length} notes \u2014 Show all ${filteredEntries.length}`,
+                icon: 'fa-angles-down',
+                variant: 'outline',
+                size: 'xs',
+                className: 'st-vault-rag-notes-more-btn',
+                onClick: () => {
+                    showAllNotes = true;
+                    renderNotesList();
+                },
+            });
+            if (showAllBtn) {
+                rowSink.appendChild?.(showAllBtn);
+            }
+        }
+
+        if (rowSink !== notesListEl) {
+            notesListEl.appendChild?.(rowSink);
         }
     }
 
     async function loadModalNotes() {
         if (cachedVaultList.length === 0 || !currentVaultId || currentVaultId === 'none') {
             currentNotes = [];
+            notesRevision += 1;
+            showAllNotes = false;
+            cancelPendingBodySearch();
+            bodySearchQuery = '';
+            bodySearchMatches = new Map();
             modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
             syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
+            syncIngestDisclosureDefault();
+            syncBrowserFilterOptions();
             renderNotesList();
-            renderMergeTargetOptions();
+            renderMergeTargetOptions({ force: true });
             syncModalActionStates();
             setModalStatus(
                 cachedVaultList.length === 0
@@ -3181,17 +4646,26 @@ async function openVaultManagerModal() {
             }
             const data = await resp.json();
             currentNotes = Array.isArray(data.notes) ? data.notes : [];
+            notesRevision += 1;
             updateModalPinnedSummaryFromResponse(data);
+            syncIngestDisclosureDefault();
+            syncBrowserFilterOptions();
             renderNotesList();
-            renderMergeTargetOptions();
+            if (String(filterInput?.value ?? '').trim().length >= 2) {
+                scheduleBodySearch(filterInput.value);
+            }
+            renderMergeTargetOptions({ force: true });
             syncModalActionStates();
             setModalStatus(`Loaded ${currentNotes.length} note(s) from '${currentVaultId}'.`, 'neutral');
         } catch (err) {
             currentNotes = [];
+            notesRevision += 1;
             modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
             syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
+            syncIngestDisclosureDefault();
+            syncBrowserFilterOptions();
             renderNotesList();
-            renderMergeTargetOptions();
+            renderMergeTargetOptions({ force: true });
             syncModalActionStates();
             setModalStatus(`Failed to load notes: ${err.message}`, 'error');
         }
@@ -3200,13 +4674,42 @@ async function openVaultManagerModal() {
     async function switchModalVault(nextVaultId) {
         closeConfirmBar();
         currentVaultId = String(nextVaultId || 'none');
+        userToggledIngestDetails = false;
+        showAllNotes = false;
+        activeTypeFilter = 'all';
+        activeStateFilter = 'all';
+        cancelPendingBodySearch();
+        bodySearchQuery = '';
+        bodySearchMatches = new Map();
+        if (typeFilterSelect) typeFilterSelect.value = 'all';
+        if (stateFilterSelect) stateFilterSelect.value = 'all';
         modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
         if (vaultSelect) vaultSelect.value = currentVaultId;
-        if (notePathInput) notePathInput.value = '';
-        if (noteContentEl) noteContentEl.value = '';
-        baselinePath = '';
-        baselineContent = '';
-        loadedRelPath = '';
+        isSyncingCanonical = true;
+        try {
+            if (notePathInput) notePathInput.value = '';
+            if (noteContentEl) noteContentEl.value = '';
+            baselinePath = '';
+            baselineContent = '';
+            loadedRelPath = '';
+            lastCanonicalRawContent = '';
+            seededExtraProperties = {};
+            seededId = '';
+            activeParsed = inspectMarkdownNoteClient({ content: '' });
+            activeYamlValid = true;
+            activeYamlError = '';
+            activeOutgoingLinks = [];
+            activeBacklinks = [];
+            vaultTargets = [];
+            propsPanel?.setProperties?.(activeParsed.properties);
+            if (bodyEditorEl) bodyEditorEl.value = '';
+        } finally {
+            isSyncingCanonical = false;
+        }
+        autocomplete?.close?.();
+        syncRawYamlWarningUi();
+        refreshIdeTelemetryAndJumper(activeParsed);
+        setWorkbenchMode(getSettings().modalEditorMode || 'read', { persist: false });
         syncDirtyBadge();
         syncModalActionStates();
         refreshModalContextBanner();
@@ -3226,10 +4729,17 @@ async function openVaultManagerModal() {
         refreshModalContextBanner();
         syncModalActionStates();
         await loadModalNotes();
+        vaultTargets = buildVaultTargetsFallback();
+        if (loadedRelPath && !isEditorDirty() && currentNotes.some(n => n?.rel_path === loadedRelPath)) {
+            await refreshActiveNoteInspectMeta(loadedRelPath);
+        } else if (currentEditorMode === 'read') {
+            refreshReaderView();
+        }
     }
 
     activeModalRefreshBanner = ctx => refreshModalContextBanner(ctx);
     activeModalCompilerRefs = {
+        containerEl: modalCompiler.root,
         sourceEl: modalCompilerSourceSelect,
         customBoxEl: modalCompilerCustomBox,
         urlEl: modalCompilerUrlInput,
@@ -3237,8 +4747,431 @@ async function openVaultManagerModal() {
         statusEl: modalCompilerStatusEl,
         compileLabelEl: modalCompileDocLabel,
         compileInputEl: modalCompileDocInput,
+        cancelBtnEl: modalCancelCompileBtn,
         syncActiveNoteBtn: syncModalCompileActiveNoteUi,
     };
+
+    modalIngest?.summaryEl?.addEventListener?.('click', () => {
+        userToggledIngestDetails = true;
+    });
+
+    const isTextareaInListOrMultiline = (ta) => {
+        if (!ta || typeof ta.value !== 'string') return false;
+        const start = Number(ta.selectionStart ?? 0) || 0;
+        const end = Number(ta.selectionEnd ?? start) || 0;
+        if (end > start && ta.value.slice(start, end).includes('\n')) {
+            return true;
+        }
+        const lineStart = ta.value.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+        const lineEndRaw = ta.value.indexOf('\n', start);
+        const lineEnd = lineEndRaw === -1 ? ta.value.length : lineEndRaw;
+        const currentLine = ta.value.slice(lineStart, lineEnd);
+        return /^\s*(?:[-*+]|\d+\.)\s/.test(currentLine);
+    };
+
+    const indentTextareaLines = (ta, outdent = false) => {
+        if (!ta || typeof ta.value !== 'string') return;
+        const val = ta.value;
+        const start = Number(ta.selectionStart ?? 0) || 0;
+        const end = Number(ta.selectionEnd ?? start) || 0;
+        const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+        const lineEndRaw = val.indexOf('\n', end);
+        const lineEnd = lineEndRaw === -1 ? val.length : lineEndRaw;
+        const block = val.slice(lineStart, lineEnd);
+        const lines = block.split('\n');
+        let firstLineDelta = 0;
+        let totalDelta = 0;
+        const updated = lines.map((line, idx) => {
+            if (!outdent) {
+                if (idx === 0) firstLineDelta = 2;
+                totalDelta += 2;
+                return `  ${line}`;
+            }
+            const m = line.match(/^( {1,2}|\t)/);
+            if (!m) return line;
+            const removed = m[1].length;
+            if (idx === 0) firstLineDelta = -removed;
+            totalDelta -= removed;
+            return line.slice(removed);
+        });
+        ta.value = `${val.slice(0, lineStart)}${updated.join('\n')}${val.slice(lineEnd)}`;
+        const nextStart = Math.max(lineStart, start + firstLineDelta);
+        const nextEnd = Math.max(nextStart, end + totalDelta);
+        ta.setSelectionRange?.(nextStart, nextEnd);
+        if (ta === bodyEditorEl) {
+            syncCanonicalFromEdit();
+        } else if (ta === noteContentEl) {
+            syncFromCanonicalInput({ forceRawOnInvalid: false });
+        }
+    };
+
+    const wrapTextareaSelection = (ta, prefix, suffix, placeholder = '') => {
+        if (!ta || typeof ta.value !== 'string') return;
+        const val = ta.value;
+        const start = Number(ta.selectionStart ?? 0) || 0;
+        const end = Number(ta.selectionEnd ?? start) || 0;
+        const selected = val.slice(start, end);
+        const inner = selected || placeholder;
+        const replacement = `${prefix}${inner}${suffix}`;
+        ta.value = `${val.slice(0, start)}${replacement}${val.slice(end)}`;
+        if (selected) {
+            ta.setSelectionRange?.(start + prefix.length, start + prefix.length + selected.length);
+        } else {
+            ta.setSelectionRange?.(start + prefix.length, start + prefix.length + inner.length);
+        }
+        ta.focus?.();
+        if (ta === bodyEditorEl) {
+            syncCanonicalFromEdit();
+        } else if (ta === noteContentEl) {
+            syncFromCanonicalInput({ forceRawOnInvalid: false });
+        }
+    };
+
+    const prependLinePrefixInBody = (prefix) => {
+        if (!bodyEditorEl) return;
+        const val = String(bodyEditorEl.value ?? '');
+        const start = Number(bodyEditorEl.selectionStart ?? val.length) || 0;
+        const lineStart = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+        bodyEditorEl.value = `${val.slice(0, lineStart)}${prefix}${val.slice(lineStart)}`;
+        const nextPos = start + prefix.length;
+        bodyEditorEl.setSelectionRange?.(nextPos, nextPos);
+        bodyEditorEl.focus?.();
+        syncCanonicalFromEdit();
+    };
+
+    const findAutocompleteItems = (query, { preferType = '' } = {}) => {
+        const q = String(query ?? '').trim().toLowerCase();
+        const targets = getEffectiveVaultTargets();
+        const matches = [];
+        for (const t of targets) {
+            const title = String(t.title || t.relPath || '');
+            const rel = String(t.relPath || '');
+            const aliases = Array.isArray(t.aliases) ? t.aliases : [];
+            const titleLower = title.toLowerCase();
+            const relLower = rel.toLowerCase();
+            const aliasMatch = aliases.some(a => String(a).toLowerCase().includes(q));
+            if (q && !titleLower.includes(q) && !relLower.includes(q) && !aliasMatch) {
+                continue;
+            }
+            let score = 0;
+            if (q && titleLower.startsWith(q)) score += 3;
+            else if (q && titleLower.includes(q)) score += 2;
+            if (preferType && String(t.entityType || '').toLowerCase() === preferType) score += 2;
+            matches.push({ item: t, score });
+        }
+        matches.sort((a, b) => b.score - a.score || naturalCompare(a.item.title || a.item.relPath, b.item.title || b.item.relPath));
+        return matches.slice(0, 12).map(m => m.item);
+    };
+
+    const maybeTriggerBodyWikilinkAutocomplete = () => {
+        if (!bodyEditorEl || currentEditorMode !== 'edit') return;
+        const val = String(bodyEditorEl.value ?? '');
+        const cursor = Number(bodyEditorEl.selectionStart ?? val.length) || 0;
+        const before = val.slice(0, cursor);
+        const lineStart = before.lastIndexOf('\n') + 1;
+        const lineBefore = before.slice(lineStart);
+        const openMatch = lineBefore.match(/\[\[([^\]|\n]*)$/);
+        if (!openMatch) {
+            if (autocomplete?.isOpen?.() && autocomplete?.getAnchorInput?.() === bodyEditorEl) {
+                autocomplete.close();
+            }
+            return;
+        }
+        const query = openMatch[1];
+        const matchStart = cursor - openMatch[0].length;
+        const items = findAutocompleteItems(query);
+        if (items.length === 0) {
+            autocomplete?.close?.();
+            return;
+        }
+        autocomplete?.open?.({
+            anchorInput: bodyEditorEl,
+            items,
+            context: { kind: 'wikilink', startIdx: matchStart, endIdx: cursor },
+        });
+    };
+
+    const applyAutocompleteItem = (item, context, anchorInput) => {
+        if (!item) return;
+        const label = String(item.title || item.relPath || '').trim();
+        if (!label) return;
+        if (context?.kind === 'wikilink' && bodyEditorEl) {
+            const val = String(bodyEditorEl.value ?? '');
+            const startIdx = Number(context.startIdx ?? 0);
+            const endIdx = Number(context.endIdx ?? startIdx);
+            const hasClosing = val.slice(endIdx, endIdx + 2) === ']]';
+            const inserted = `[[${label}]]`;
+            const nextVal = `${val.slice(0, startIdx)}${inserted}${val.slice(hasClosing ? endIdx + 2 : endIdx)}`;
+            bodyEditorEl.value = nextVal;
+            const caretPos = startIdx + inserted.length;
+            bodyEditorEl.setSelectionRange?.(caretPos, caretPos);
+            autocomplete?.close?.({ restoreFocus: true });
+            syncCanonicalFromEdit();
+            return;
+        }
+        if (context?.kind === 'knownBy' && propsPanel?.knownByEditor) {
+            propsPanel.knownByEditor.addValue(label);
+            if (anchorInput) anchorInput.value = '';
+            autocomplete?.close?.({ restoreFocus: true });
+            syncCanonicalFromEdit();
+            return;
+        }
+        if (context?.kind === 'relation' && propsPanel?.addRelationFromInputs) {
+            propsPanel.addRelationFromInputs(label);
+            autocomplete?.close?.({ restoreFocus: true });
+            syncCanonicalFromEdit();
+        }
+    };
+
+    autocomplete?.setOnSelect?.(applyAutocompleteItem);
+
+    modeBarRes?.setOnChange?.((nextMode) => {
+        setWorkbenchMode(nextMode, { persist: true });
+    });
+
+    readerView?.setHandlers?.({
+        onNavigateLink: (targetRelPath, _targetRaw, triggerEl) => {
+            if (!targetRelPath) return;
+            if (isEditorDirty()) {
+                openUnsavedGuard({
+                    returnFocusTo: triggerEl,
+                    onProceed: () => loadNoteIntoEditor(targetRelPath),
+                });
+                return;
+            }
+            void loadNoteIntoEditor(targetRelPath);
+        },
+        onCreateMissingNote: (targetRaw, triggerEl) => {
+            if (isEditorDirty()) {
+                openUnsavedGuard({
+                    returnFocusTo: triggerEl,
+                    onProceed: () => createMissingNoteStub(targetRaw),
+                });
+                return;
+            }
+            createMissingNoteStub(targetRaw);
+        },
+    });
+
+    propsPanel?.setHandlers?.({
+        onChange: () => {
+            syncCanonicalFromEdit();
+        },
+        onAutocompleteQuery: (kind, query, inputEl) => {
+            const trimmed = String(query ?? '').trim();
+            if (!trimmed && kind !== 'knownBy' && kind !== 'relation') {
+                autocomplete?.close?.();
+                return;
+            }
+            const items = findAutocompleteItems(trimmed, {
+                preferType: kind === 'knownBy' ? 'character' : '',
+            });
+            if (items.length === 0) {
+                autocomplete?.close?.();
+                return;
+            }
+            autocomplete?.open?.({
+                anchorInput: inputEl,
+                items,
+                context: { kind },
+            });
+        },
+        onAutocompleteKeydown: (_kind, ev, inputEl) => {
+            if (!autocomplete?.isOpen?.() || autocomplete?.getAnchorInput?.() !== inputEl) {
+                return false;
+            }
+            if (ev?.key === 'ArrowDown') {
+                ev.preventDefault?.();
+                autocomplete.moveSelection(1);
+                return true;
+            }
+            if (ev?.key === 'ArrowUp') {
+                ev.preventDefault?.();
+                autocomplete.moveSelection(-1);
+                return true;
+            }
+            if (ev?.key === 'Enter' || ev?.key === 'Tab') {
+                const activeItem = autocomplete.getActiveItem();
+                if (activeItem) {
+                    ev.preventDefault?.();
+                    ev.stopPropagation?.();
+                    const ctxKind = inputEl === propsPanel?.relTargetInput ? 'relation' : 'knownBy';
+                    applyAutocompleteItem(activeItem, { kind: ctxKind }, inputEl);
+                    return true;
+                }
+            }
+            return false;
+        },
+        onAutocompleteBlur: (_kind, _ev, inputEl) => {
+            if (autocomplete?.isOpen?.() && autocomplete?.getAnchorInput?.() === inputEl) {
+                setTimeout(() => {
+                    if (autocomplete?.isOpen?.() && autocomplete?.getAnchorInput?.() === inputEl) {
+                        autocomplete.close();
+                    }
+                }, 120);
+            }
+        },
+    });
+
+    ideHeadingBtn?.addEventListener?.('click', () => prependLinePrefixInBody('## '));
+    ideBoldBtn?.addEventListener?.('click', () => wrapTextareaSelection(bodyEditorEl, '**', '**', 'bold text'));
+    ideWikilinkBtn?.addEventListener?.('click', () => {
+        wrapTextareaSelection(bodyEditorEl, '[[', ']]', '');
+        maybeTriggerBodyWikilinkAutocomplete();
+    });
+    ideListBtn?.addEventListener?.('click', () => prependLinePrefixInBody('- '));
+    ideSectionJumper?.addEventListener?.('change', () => {
+        if (!bodyEditorEl) return;
+        const lineIdx = Number(ideSectionJumper.value);
+        if (!Number.isInteger(lineIdx) || lineIdx < 0) return;
+        const lines = String(bodyEditorEl.value ?? '').split('\n');
+        let offset = 0;
+        for (let i = 0; i < Math.min(lineIdx, lines.length); i += 1) {
+            offset += lines[i].length + 1;
+        }
+        bodyEditorEl.focus?.();
+        bodyEditorEl.setSelectionRange?.(offset, offset);
+        ideSectionJumper.value = '';
+    });
+
+    bodyEditorEl?.addEventListener?.('input', () => {
+        tabIndentBypassed = false;
+        syncCanonicalFromEdit();
+        maybeTriggerBodyWikilinkAutocomplete();
+    });
+    bodyEditorEl?.addEventListener?.('blur', () => {
+        tabIndentBypassed = false;
+        if (autocomplete?.isOpen?.() && autocomplete?.getAnchorInput?.() === bodyEditorEl) {
+            setTimeout(() => {
+                if (autocomplete?.isOpen?.() && autocomplete?.getAnchorInput?.() === bodyEditorEl) {
+                    autocomplete.close();
+                }
+            }, 120);
+        }
+    });
+    bodyEditorEl?.addEventListener?.('focus', () => { tabIndentBypassed = false; });
+    bodyEditorEl?.addEventListener?.('mousedown', () => { tabIndentBypassed = false; });
+    noteContentEl?.addEventListener?.('blur', () => { tabIndentBypassed = false; });
+    noteContentEl?.addEventListener?.('focus', () => { tabIndentBypassed = false; });
+    noteContentEl?.addEventListener?.('mousedown', () => { tabIndentBypassed = false; });
+
+    // Capture-phase 4-tier Escape precedence, WCAG 2.1.2 Tab indentation, and Ctrl/Cmd shortcuts
+    modalEl?.addEventListener?.('keydown', async (ev) => {
+        const key = String(ev?.key ?? '');
+        const lowerKey = key.toLowerCase();
+        const modKey = Boolean((ev?.ctrlKey || ev?.metaKey) && !ev?.altKey);
+
+        if (key === 'Escape') {
+            if (autocomplete?.isOpen?.()) {
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                autocomplete.close({ restoreFocus: true });
+                return;
+            }
+            if (confirmBar && !confirmBar.hidden) {
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                closeConfirmBar({ restoreFocus: true });
+                return;
+            }
+            if (ev.target === filterInput && String(filterInput?.value ?? '').length > 0) {
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                cancelPendingBodySearch();
+                bodySearchQuery = '';
+                bodySearchMatches = new Map();
+                showAllNotes = false;
+                filterInput.value = '';
+                renderNotesList();
+                return;
+            }
+            if (
+                (ev.target === bodyEditorEl || ev.target === noteContentEl)
+                && !tabIndentBypassed
+                && isTextareaInListOrMultiline(ev.target)
+            ) {
+                tabIndentBypassed = true;
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                setModalStatus('Tab indentation bypassed — press Tab to move focus, or Escape again to close.', 'neutral');
+                return;
+            }
+            return;
+        }
+
+        if (autocomplete?.isOpen?.() && autocomplete?.getAnchorInput?.() === bodyEditorEl && ev.target === bodyEditorEl) {
+            if (key === 'ArrowDown') {
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                autocomplete.moveSelection(1);
+                return;
+            }
+            if (key === 'ArrowUp') {
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                autocomplete.moveSelection(-1);
+                return;
+            }
+            if (key === 'Enter' || key === 'Tab') {
+                const activeItem = autocomplete.getActiveItem();
+                if (activeItem) {
+                    ev.preventDefault?.();
+                    ev.stopPropagation?.();
+                    applyAutocompleteItem(activeItem, autocomplete.getContext?.(), bodyEditorEl);
+                    return;
+                }
+            }
+        }
+
+        if (key === 'Tab' && (ev.target === bodyEditorEl || ev.target === noteContentEl)) {
+            if (!tabIndentBypassed && isTextareaInListOrMultiline(ev.target)) {
+                ev.preventDefault?.();
+                ev.stopPropagation?.();
+                indentTextareaLines(ev.target, Boolean(ev.shiftKey));
+                return;
+            }
+            return;
+        }
+
+        if ((ev.target === bodyEditorEl || ev.target === noteContentEl) && (key.length === 1 || key === 'Backspace' || key === 'Delete' || key === 'Enter')) {
+            tabIndentBypassed = false;
+        }
+
+        if (modKey && lowerKey === 's') {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            if (!isBusy) {
+                await saveActiveModalNote();
+            }
+            return;
+        }
+
+        if (modKey && lowerKey === 'e') {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            if (activeYamlValid) {
+                const nextMode = currentEditorMode === 'read' ? 'edit' : 'read';
+                setWorkbenchMode(nextMode, { persist: true });
+            }
+            return;
+        }
+
+        if (modKey && lowerKey === 'b' && (ev.target === bodyEditorEl || ev.target === noteContentEl)) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            wrapTextareaSelection(ev.target, '**', '**', 'bold text');
+            return;
+        }
+
+        if (modKey && lowerKey === 'k' && (ev.target === bodyEditorEl || ev.target === noteContentEl)) {
+            ev.preventDefault?.();
+            ev.stopPropagation?.();
+            wrapTextareaSelection(ev.target, '[[', ']]', '');
+            if (ev.target === bodyEditorEl) {
+                maybeTriggerBodyWikilinkAutocomplete();
+            }
+        }
+    }, true);
 
     vaultSelect?.addEventListener?.('change', async () => {
         const nextVault = String(vaultSelect.value || 'default');
@@ -3255,7 +5188,57 @@ async function openVaultManagerModal() {
     });
 
     filterInput?.addEventListener?.('input', () => {
+        showAllNotes = false;
+        scheduleBodySearch(filterInput.value);
+        if (filterDebounceTimer) {
+            clearTimeout(filterDebounceTimer);
+            filterDebounceTimer = null;
+        }
+        if (currentNotes.length > LARGE_VAULT_FILTER_DEBOUNCE_THRESHOLD) {
+            filterDebounceTimer = setTimeout(() => {
+                filterDebounceTimer = null;
+                renderNotesList();
+            }, 80);
+            return;
+        }
         renderNotesList();
+    });
+
+    filterClearBtn?.addEventListener?.('click', () => {
+        cancelPendingBodySearch();
+        bodySearchQuery = '';
+        bodySearchMatches = new Map();
+        showAllNotes = false;
+        if (filterInput) {
+            filterInput.value = '';
+            filterInput.focus?.();
+        }
+        renderNotesList();
+    });
+
+    typeFilterSelect?.addEventListener?.('change', () => {
+        activeTypeFilter = String(typeFilterSelect.value || 'all');
+        showAllNotes = false;
+        renderNotesList();
+    });
+
+    stateFilterSelect?.addEventListener?.('change', () => {
+        activeStateFilter = String(stateFilterSelect.value || 'all').toLowerCase();
+        showAllNotes = false;
+        renderNotesList();
+    });
+
+    sortSelect?.addEventListener?.('change', () => {
+        const nextSort = String(sortSelect.value || 'smart');
+        activeSortOrder = ALLOWED_MODAL_SORT_ORDERS.has(nextSort) ? nextSort : 'smart';
+        const liveSettings = getSettings();
+        liveSettings.modalSortOrder = activeSortOrder;
+        saveSettingsDebounced();
+        renderNotesList();
+    });
+
+    resetFiltersBtn?.addEventListener?.('click', () => {
+        resetAllBrowserFilters({ focusSearch: true });
     });
 
     notePathInput?.addEventListener?.('input', () => {
@@ -3267,20 +5250,9 @@ async function openVaultManagerModal() {
     });
 
     noteContentEl?.addEventListener?.('input', () => {
-        syncDirtyBadge();
+        tabIndentBypassed = false;
+        syncFromCanonicalInput({ forceRawOnInvalid: false });
     });
-
-    const handleSaveShortcutKeydown = async (ev) => {
-        if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && String(ev.key || '').toLowerCase() === 's') {
-            ev.preventDefault();
-            ev.stopPropagation();
-            if (!isBusy) {
-                await saveActiveModalNote();
-            }
-        }
-    };
-    notePathInput?.addEventListener?.('keydown', handleSaveShortcutKeydown);
-    noteContentEl?.addEventListener?.('keydown', handleSaveShortcutKeydown);
 
     async function handleCreateVault() {
         const newVaultId = String(createNameInput?.value ?? '').trim();
@@ -3311,11 +5283,29 @@ async function openVaultManagerModal() {
                     throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
                 }
                 if (createNameInput) createNameInput.value = '';
-                baselinePath = '';
-                baselineContent = '';
-                loadedRelPath = '';
-                if (notePathInput) notePathInput.value = '';
-                if (noteContentEl) noteContentEl.value = '';
+                isSyncingCanonical = true;
+                try {
+                    baselinePath = '';
+                    baselineContent = '';
+                    loadedRelPath = '';
+                    lastCanonicalRawContent = '';
+                    seededExtraProperties = {};
+                    seededId = '';
+                    activeParsed = inspectMarkdownNoteClient({ content: '' });
+                    activeYamlValid = true;
+                    activeYamlError = '';
+                    activeOutgoingLinks = [];
+                    activeBacklinks = [];
+                    if (notePathInput) notePathInput.value = '';
+                    if (noteContentEl) noteContentEl.value = '';
+                    propsPanel?.setProperties?.(activeParsed.properties);
+                    if (bodyEditorEl) bodyEditorEl.value = '';
+                } finally {
+                    isSyncingCanonical = false;
+                }
+                syncRawYamlWarningUi();
+                refreshIdeTelemetryAndJumper(activeParsed);
+                setWorkbenchMode(getSettings().modalEditorMode || 'read', { persist: false });
                 syncDirtyBadge();
                 notifyToast('success', `Created vault '${newVaultId}'.`);
                 await reloadModalAll(newVaultId);
@@ -3390,11 +5380,29 @@ async function openVaultManagerModal() {
                         }
                     }
 
-                    if (notePathInput) notePathInput.value = '';
-                    if (noteContentEl) noteContentEl.value = '';
-                    baselinePath = '';
-                    baselineContent = '';
-                    loadedRelPath = '';
+                    isSyncingCanonical = true;
+                    try {
+                        if (notePathInput) notePathInput.value = '';
+                        if (noteContentEl) noteContentEl.value = '';
+                        baselinePath = '';
+                        baselineContent = '';
+                        loadedRelPath = '';
+                        lastCanonicalRawContent = '';
+                        seededExtraProperties = {};
+                        seededId = '';
+                        activeParsed = inspectMarkdownNoteClient({ content: '' });
+                        activeYamlValid = true;
+                        activeYamlError = '';
+                        activeOutgoingLinks = [];
+                        activeBacklinks = [];
+                        propsPanel?.setProperties?.(activeParsed.properties);
+                        if (bodyEditorEl) bodyEditorEl.value = '';
+                    } finally {
+                        isSyncingCanonical = false;
+                    }
+                    syncRawYamlWarningUi();
+                    refreshIdeTelemetryAndJumper(activeParsed);
+                    setWorkbenchMode(getSettings().modalEditorMode || 'read', { persist: false });
                     currentNotes = [];
                     syncDirtyBadge();
                     notifyToast('success', `Deleted vault '${target}'.`);
@@ -3457,11 +5465,29 @@ async function openVaultManagerModal() {
                         throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
                     }
                     if (targetVaultId === currentVaultId) {
-                        if (notePathInput) notePathInput.value = '';
-                        if (noteContentEl) noteContentEl.value = '';
-                        baselinePath = '';
-                        baselineContent = '';
-                        loadedRelPath = '';
+                        isSyncingCanonical = true;
+                        try {
+                            if (notePathInput) notePathInput.value = '';
+                            if (noteContentEl) noteContentEl.value = '';
+                            baselinePath = '';
+                            baselineContent = '';
+                            loadedRelPath = '';
+                            lastCanonicalRawContent = '';
+                            seededExtraProperties = {};
+                            seededId = '';
+                            activeParsed = inspectMarkdownNoteClient({ content: '' });
+                            activeYamlValid = true;
+                            activeYamlError = '';
+                            activeOutgoingLinks = [];
+                            activeBacklinks = [];
+                            propsPanel?.setProperties?.(activeParsed.properties);
+                            if (bodyEditorEl) bodyEditorEl.value = '';
+                        } finally {
+                            isSyncingCanonical = false;
+                        }
+                        syncRawYamlWarningUi();
+                        refreshIdeTelemetryAndJumper(activeParsed);
+                        setWorkbenchMode(getSettings().modalEditorMode || 'read', { persist: false });
                         syncDirtyBadge();
                     }
                     notifyToast('success', `Deleted '${targetRelPath}' from '${targetVaultId}'.`);
@@ -3501,6 +5527,7 @@ async function openVaultManagerModal() {
         if (noteContentEl) {
             noteContentEl.value = baselineContent;
         }
+        syncFromCanonicalInput({ forceRawOnInvalid: true });
         syncDirtyBadge();
         closeConfirmBar();
         if (typeof action?.onProceed === 'function') {
@@ -3637,6 +5664,13 @@ async function openVaultManagerModal() {
     modalCompileDocLabel?.addEventListener?.('click', blockModalDisabledCompileClick);
     modalCompileDocInput?.addEventListener?.('click', blockModalDisabledCompileClick);
 
+    modalCancelCompileBtn?.addEventListener?.('click', () => {
+        if (cancelActiveCompilation()) {
+            setModalStatus('Cancelling compilation...', 'warning');
+            setCompilerStatusAll('Cancelling compilation...', 'warning');
+        }
+    });
+
     modalCompileActiveNoteBtn?.addEventListener?.('click', () => {
         if (
             !evaluateCompilerReadiness().ready
@@ -3672,12 +5706,13 @@ async function openVaultManagerModal() {
                 setModalStatus(msg, state);
                 setCompilerStatusAll(msg, state);
             };
+            const signal = startCompilerAbortSignal();
 
             isCompilerRunning = true;
             setModalBusy(true);
             refreshCompilerUi({ preserveStatus: true });
             try {
-                const startMsg = `Splitting '${sourceRelPath}' into Obsidian Wiki pages...`;
+                const startMsg = `Splitting '${sourceRelPath}' into cross-linked wiki pages...`;
                 reportCompilerProgress(startMsg, 'neutral');
                 notifyToast('info', startMsg);
 
@@ -3690,6 +5725,7 @@ async function openVaultManagerModal() {
                     activeApiUrl,
                     excludeRelPath: sourceRelPath,
                     reportCompilerProgress,
+                    signal,
                 });
 
                 const generatedPaths = new Set(
@@ -3745,12 +5781,18 @@ async function openVaultManagerModal() {
                 reportCompilerProgress(doneMsg, 'success');
                 notifyToast('success', doneMsg);
             } catch (err) {
-                console.error('[RavenVault] Split open note failed:', err);
-                const failMsg = `Compile failed: ${err.message}`;
-                setModalStatus(failMsg, 'error');
-                setCompilerStatusAll(failMsg, 'error');
-                notifyToast('error', failMsg);
+                if (isAbortError(err)) {
+                    reportCompilerProgress('Compilation cancelled.', 'warning');
+                    notifyToast('info', 'Compilation cancelled.');
+                } else {
+                    console.error('[RavenVault] Split open note failed:', err);
+                    const failMsg = `Compile failed: ${err.message}`;
+                    setModalStatus(failMsg, 'error');
+                    setCompilerStatusAll(failMsg, 'error');
+                    notifyToast('error', failMsg);
+                }
             } finally {
+                clearCompilerAbortSignal(signal);
                 isCompilerRunning = false;
                 setModalBusy(false);
                 refreshCompilerUi({ preserveStatus: true });
@@ -3803,6 +5845,7 @@ async function openVaultManagerModal() {
                 setModalStatus(msg, state);
                 setCompilerStatusAll(msg, state);
             };
+            const signal = startCompilerAbortSignal();
 
             isCompilerRunning = true;
             setModalBusy(true);
@@ -3820,6 +5863,7 @@ async function openVaultManagerModal() {
                     activeSource,
                     activeApiUrl,
                     reportCompilerProgress,
+                    signal,
                 });
 
                 await reloadModalAll(targetVaultId);
@@ -3836,12 +5880,18 @@ async function openVaultManagerModal() {
                 reportCompilerProgress(doneMsg, 'success');
                 notifyToast('success', doneMsg);
             } catch (err) {
-                console.error('[RavenVault] Merge notes failed:', err);
-                const failMsg = `Merge failed: ${err.message}`;
-                setModalStatus(failMsg, 'error');
-                setCompilerStatusAll(failMsg, 'error');
-                notifyToast('error', failMsg);
+                if (isAbortError(err)) {
+                    reportCompilerProgress('Compilation cancelled.', 'warning');
+                    notifyToast('info', 'Compilation cancelled.');
+                } else {
+                    console.error('[RavenVault] Merge notes failed:', err);
+                    const failMsg = `Merge failed: ${err.message}`;
+                    setModalStatus(failMsg, 'error');
+                    setCompilerStatusAll(failMsg, 'error');
+                    notifyToast('error', failMsg);
+                }
             } finally {
+                clearCompilerAbortSignal(signal);
                 isCompilerRunning = false;
                 setModalBusy(false);
                 refreshCompilerUi({ preserveStatus: true });
@@ -3874,6 +5924,9 @@ async function openVaultManagerModal() {
         }
     });
 
+    syncRawYamlWarningUi();
+    refreshIdeTelemetryAndJumper(activeParsed);
+    setWorkbenchMode(currentEditorMode, { persist: false });
     syncDirtyBadge();
     syncModalActionStates();
     refreshModalContextBanner(context);
@@ -3888,6 +5941,12 @@ async function openVaultManagerModal() {
         leftAlign: true,
         defaultResult: null,
         onOpen: () => {
+            if (
+                typeof globalThis.matchMedia === 'function'
+                && globalThis.matchMedia('(pointer: fine) and (min-width: 768px)').matches
+            ) {
+                filterInput?.focus?.();
+            }
             void reloadModalAll(currentVaultId);
             refreshCompilerUi();
         },
@@ -3898,9 +5957,12 @@ async function openVaultManagerModal() {
             if (bypassClosingGuard || !isEditorDirty()) {
                 return true;
             }
+            const focusTarget = currentEditorMode === 'raw'
+                ? noteContentEl
+                : (currentEditorMode === 'edit' ? bodyEditorEl : modeBarRes?.buttons?.read);
             openUnsavedGuard({
                 closeMode: true,
-                returnFocusTo: noteContentEl,
+                returnFocusTo: focusTarget,
                 onProceed: async () => {
                     bypassClosingGuard = true;
                     try {
@@ -3912,7 +5974,12 @@ async function openVaultManagerModal() {
             });
             return false;
         },
-        onClose: () => {
+    onClose: () => {
+            if (filterDebounceTimer) {
+                clearTimeout(filterDebounceTimer);
+                filterDebounceTimer = null;
+            }
+            cancelPendingBodySearch();
             activeModalRefreshBanner = null;
             activeModalCompilerRefs = null;
         },
@@ -3927,6 +5994,11 @@ async function openVaultManagerModal() {
             await context.callGenericPopup(modalEl, textType, '', popupOptions);
         }
     } finally {
+        if (filterDebounceTimer) {
+            clearTimeout(filterDebounceTimer);
+            filterDebounceTimer = null;
+        }
+        cancelPendingBodySearch();
         activeModalRefreshBanner = null;
         activeModalCompilerRefs = null;
     }
@@ -3995,6 +6067,7 @@ function setMasterEnabled(nextEnabled, { toast = false } = {}) {
         clearPromptAndUi({ clearUi: false });
     }
     syncMasterEnabledUi(normalized);
+    syncAgentFunctionTools();
     saveSettingsDebounced();
     if (toast) {
         notifyToast('info', normalized ? 'RavenVault enabled.' : 'RavenVault disabled.');
@@ -4024,15 +6097,18 @@ function mountWandMenuButton() {
     container.id = 'st_vault_rag_wand_container';
     container.className = 'extension_container';
 
-    const wandBtn = document.createElement('div');
-    wandBtn.id = 'st_vault_rag_wand_button';
-    wandBtn.className = 'list-group-item flex-container flexGap5 alignItemsCenter';
-    wandBtn.title = 'Open RavenVault Manager (Obsidian Wiki-RAG)';
-    wandBtn.setAttribute?.('role', 'button');
-    wandBtn.setAttribute?.('tabindex', '0');
+    const wandRow = document.createElement('div');
+    wandRow.className = 'list-group-item flex-container flexGap5 alignItemsCenter st-vault-rag-wand-row';
 
-    const iconEl = document.createElement('div');
+    const wandBtn = document.createElement('button');
+    wandBtn.id = 'st_vault_rag_wand_button';
+    wandBtn.type = 'button';
+    wandBtn.className = 'st-vault-rag-wand-trigger';
+    wandBtn.title = 'Open RavenVault Manager (Markdown Wiki-RAG)';
+
+    const iconEl = document.createElement('span');
     iconEl.className = 'fa-fw fa-solid fa-feather-pointed extensionsMenuExtensionButton';
+    iconEl.setAttribute?.('aria-hidden', 'true');
 
     const labelEl = document.createElement('span');
     labelEl.className = 'st-vault-rag-wand-label';
@@ -4055,18 +6131,18 @@ function mountWandMenuButton() {
 
     wandBtn.appendChild(iconEl);
     wandBtn.appendChild(labelEl);
-    wandBtn.appendChild(badgeBtn);
     wandBtn.addEventListener?.('click', async () => {
         await openVaultManagerModal();
     });
-    wandBtn.addEventListener?.('keydown', async (ev) => {
-        if (ev.target === badgeBtn || badgeBtn?.contains?.(ev.target)) return;
-        if (ev.key === 'Enter' || ev.key === ' ') {
-            ev.preventDefault();
+
+    wandRow.appendChild(wandBtn);
+    wandRow.appendChild(badgeBtn);
+    wandRow.addEventListener?.('click', async (ev) => {
+        if (ev.target === wandRow) {
             await openVaultManagerModal();
         }
     });
-    container.appendChild(wandBtn);
+    container.appendChild(wandRow);
 
     if (typeof dataBankContainer?.insertAdjacentElement === 'function') {
         dataBankContainer.insertAdjacentElement('afterend', container);
@@ -4079,11 +6155,13 @@ function mountWandMenuButton() {
 
 export async function onDisable() {
     clearPromptAndUi({ clearUi: false });
+    unregisterAgentFunctionTools();
     unmountWandMenuButton();
 }
 
 export async function onClean() {
     clearPromptAndUi({ clearUi: true });
+    unregisterAgentFunctionTools();
     delete extension_settings[EXTENSION_NAME];
     prevActiveOverridesCount = 0;
     hasSyncedInitialOverrides = false;
@@ -4095,6 +6173,10 @@ export async function onClean() {
         getStContext(),
     );
     syncMasterEnabledUi(false);
+    const agentToolsEl = getById('st_vault_rag_agent_tools');
+    if (agentToolsEl) {
+        agentToolsEl.checked = false;
+    }
     const targetEl = getById('st_vault_rag_target_indicator');
     if (targetEl) {
         targetEl.textContent = 'Paused';
@@ -4134,7 +6216,7 @@ function hydrateDrawerSharedSections() {
         const onboardingCard = createOnboardingCard(document, {
             id: 'st_vault_rag_empty_onboarding',
             title: 'Your RavenVault is ready \u2014 add your first lore',
-            description: 'Import existing Markdown notes, an Obsidian folder, or a SillyTavern Lorebook (0 LLM calls), or open Vault Manager to create a blank vault.',
+            description: 'Import existing Markdown notes, a Markdown or Obsidian folder, or a SillyTavern Lorebook (0 LLM calls), or open Vault Manager to create a blank vault.',
             actions: [
                 {
                     id: 'st_vault_rag_onboarding_import_md_btn',
@@ -4147,11 +6229,11 @@ function hydrateDrawerSharedSections() {
                 },
                 {
                     id: 'st_vault_rag_onboarding_import_folder_btn',
-                    label: 'Import Obsidian Folder',
+                    label: 'Import Markdown Folder',
                     icon: 'fa-folder-open',
                     variant: 'secondary',
                     size: 'sm',
-                    title: 'Import an Obsidian or world lore folder (.md and .txt) while preserving subfolders',
+                    title: 'Import a Markdown or Obsidian world lore folder (.md and .txt) while preserving subfolders',
                     onClick: () => getById('st_vault_rag_import_folder')?.click?.(),
                 },
                 {
@@ -4289,6 +6371,13 @@ export async function init() {
             await openVaultManagerModal();
         });
 
+        $('#st_vault_rag_clear_external_path_btn').on('click', async () => {
+            settings.externalPath = '';
+            saveSettingsDebounced();
+            await refreshVaultDropdown();
+            notifyToast('info', 'Cleared external folder override.');
+        });
+
         $('#st_vault_rag_mode').val(settings.characterMode).on('change', function () {
             settings.characterMode = String($(this).val() || 'character');
             saveSettingsDebounced();
@@ -4397,6 +6486,19 @@ export async function init() {
         $('#st_vault_rag_scan_wi').prop('checked', Boolean(settings.scanWorldInfo)).on('input', function () {
             settings.scanWorldInfo = Boolean($(this).prop('checked'));
             saveSettingsDebounced();
+        });
+
+        $('#st_vault_rag_agent_tools').prop('checked', Boolean(settings.enableAgentTools)).on('change', function () {
+            settings.enableAgentTools = Boolean($(this).prop('checked'));
+            saveSettingsDebounced();
+            syncAgentFunctionTools();
+            if (settings.enableAgentTools && hasCompletedStatusCheck && serverPluginAvailable && !serverPluginCapabilities.agentTools) {
+                notifyToast(
+                    'warning',
+                    serverPluginOutdatedMessage
+                    || "Server Plugin update needed for AI tool lookups. Restart SillyTavern to auto-update, or run 'node plugins.js update' and restart.",
+                );
+            }
         });
 
         $('#st_vault_rag_template').val(settings.promptTemplate).on('input', function () {
@@ -4527,6 +6629,13 @@ export async function init() {
         $('#st_vault_rag_compile_doc_label').on('click', blockDrawerDisabledCompileClick);
         $('#st_vault_rag_compile_doc').on('click', blockDrawerDisabledCompileClick);
 
+        $('#st_vault_rag_cancel_compile_btn').on('click', () => {
+            if (cancelActiveCompilation()) {
+                defaultDrawerSetStatus('Cancelling compilation...', 'warning');
+                setCompilerStatusAll('Cancelling compilation...', 'warning');
+            }
+        });
+
         $('#st_vault_rag_compile_doc').on('change', async function (ev) {
             if (!evaluateCompilerReadiness().ready || isCompilerRunning) {
                 ev.target.value = '';
@@ -4598,6 +6707,7 @@ export async function init() {
 
         await refreshVaultDropdown();
         refreshCompilerUi();
+        syncAgentFunctionTools();
     } catch (err) {
         console.error('[RavenVault] UI init failed:', err);
     }
@@ -4647,7 +6757,7 @@ function registerSlashCommands() {
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'vault-rag-prompt',
-        helpString: 'Fetch the passive RavenVault (Obsidian Wiki-RAG) prompt for the current active chat.',
+        helpString: 'Fetch the passive RavenVault (Markdown Wiki-RAG) prompt for the current active chat.',
         returns: 'compiled reference lore block (or empty string if gated out)',
         namedArgumentList: [
             makeNamedArg({
@@ -4808,7 +6918,7 @@ function registerSlashCommands() {
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'vault-sync',
         aliases: ['vault-ingest'],
-        helpString: 'Sync active Obsidian Vault(s) (or a specific vault) and re-index changed Markdown notes.',
+        helpString: 'Sync active Markdown Vault(s) (or a specific vault) and re-index changed Markdown notes.',
         returns: 'JSON summary of sync results',
         namedArgumentList: [
             makeNamedArg({
@@ -4881,19 +6991,13 @@ function registerSlashCommands() {
 
                 await refreshVaultDropdown();
                 if (statusEl && results.length > 0) {
-                    if (results.length === 1 && results[0].sync) {
-                        const s = results[0].sync;
-                        setStatusElementState(
-                            statusEl,
-                            `Synced '${results[0].vaultId}': ${s.pageCount} pages, ${s.sectionCount} sections, ${s.linkCount} links (${s.syncMs}ms)`,
-                            'success',
-                        );
+                    const syncSummary = (results.length === 1 && results[0].sync)
+                        ? `Synced '${results[0].vaultId}': ${results[0].sync.pageCount} pages, ${results[0].sync.sectionCount} sections, ${results[0].sync.linkCount} links (${results[0].sync.syncMs}ms)`
+                        : `Synced ${results.length} vault(s): ${results.map(r => r.vaultId).join(', ')}`;
+                    if (serverPluginOutdated && serverPluginOutdatedMessage) {
+                        setStatusElementState(statusEl, `${syncSummary} \u00B7 ${serverPluginOutdatedMessage}`, 'warning');
                     } else {
-                        setStatusElementState(
-                            statusEl,
-                            `Synced ${results.length} vault(s): ${results.map(r => r.vaultId).join(', ')}`,
-                            'success',
-                        );
+                        setStatusElementState(statusEl, syncSummary, 'success');
                     }
                 }
 
@@ -5094,6 +7198,320 @@ function registerSlashCommands() {
 
             refreshScopeControls(context);
             return getScopeVault(targetScope);
+        },
+    }));
+
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: 'vault-read',
+        helpString: 'Read a RavenVault page (or one section heading) by title, alias, path, or [[wikilink]].',
+        returns: 'formatted page Markdown or JSON result (or empty string if not found)',
+        namedArgumentList: [
+            makeNamedArg({
+                name: 'vault',
+                description: 'Explicit vaultId to read from instead of active scoped vaults.',
+                typeList: [argTypes.STRING],
+            }),
+            makeNamedArg({
+                name: 'scope',
+                description: 'Active vault scope filter when vault= is omitted (all, global, character, group, chat).',
+                typeList: [argTypes.STRING],
+                defaultValue: 'all',
+                enumList: ['all', 'global', 'character', 'group', 'chat'],
+            }),
+            makeNamedArg({
+                name: 'heading',
+                description: 'Optional section heading filter.',
+                typeList: [argTypes.STRING],
+            }),
+            makeNamedArg({
+                name: 'budget',
+                description: 'Max token budget for returned page sections (80-2500).',
+                typeList: [argTypes.NUMBER],
+            }),
+            makeNamedArg({
+                name: 'return',
+                description: 'Output format: prompt or json.',
+                typeList: [argTypes.STRING],
+                defaultValue: 'prompt',
+                enumList: ['prompt', 'json'],
+            }),
+        ],
+        unnamedArgumentList: [
+            makeUnnamedArg({
+                description: 'Page title, alias, relative path, or [[wikilink]] to read.',
+                typeList: [argTypes.STRING],
+                isRequired: false,
+            }),
+        ],
+        callback: async (namedArgs, unnamedArgs) => {
+            const rawReturn = String(namedArgs?.return ?? 'prompt').trim().toLowerCase() || 'prompt';
+            const returnMode = rawReturn === 'json' ? 'json' : 'prompt';
+            const emptyResult = () => (returnMode === 'json' ? JSON.stringify({ ok: true, found: false }) : '');
+
+            try {
+                const target = (Array.isArray(unnamedArgs)
+                    ? unnamedArgs.map(v => String(v ?? '')).join(' ')
+                    : String(unnamedArgs ?? '')).trim();
+                if (!target) {
+                    return emptyResult();
+                }
+
+                const settings = getSettings();
+                const context = getStContext();
+                const explicitVault = String(namedArgs?.vault ?? '').trim();
+                const hasExplicitVault = Boolean(explicitVault && explicitVault !== 'none');
+                const scopeRaw = String(namedArgs?.scope ?? 'all').trim().toLowerCase() || 'all';
+                const heading = String(namedArgs?.heading ?? '').trim();
+                const parsedBudget = Number(namedArgs?.budget);
+                const tokenBudget = Number.isFinite(parsedBudget) && parsedBudget > 0
+                    ? Math.min(2500, Math.max(80, Math.floor(parsedBudget)))
+                    : undefined;
+
+                let requestBody;
+                if (hasExplicitVault) {
+                    requestBody = {
+                        vaultId: explicitVault,
+                        externalPath: '',
+                        target,
+                        ...(heading ? { heading } : {}),
+                        ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+                        activeCharacter: context?.name2 ?? '',
+                        characterMode: settings.characterMode,
+                        knowerContextText: extractAgentSceneKnowerContext(context),
+                    };
+                } else {
+                    const tiers = resolveActiveTiers(context, { scope: scopeRaw });
+                    if (tiers.length === 0) {
+                        return emptyResult();
+                    }
+                    requestBody = {
+                        vaultId: tiers[0].vaultId,
+                        tiers,
+                        externalPath: scopeRaw === 'all' || scopeRaw === 'global' ? settings.externalPath : '',
+                        target,
+                        ...(heading ? { heading } : {}),
+                        ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+                        activeCharacter: context?.name2 ?? '',
+                        characterMode: settings.characterMode,
+                        knowerContextText: extractAgentSceneKnowerContext(context),
+                    };
+                }
+
+                if (hasCompletedStatusCheck && !serverPluginAvailable) {
+                    const missingMsg = formatPluginHttpError(404, '', { endpoint: '/status', pluginConnected: false });
+                    notifyToast('warning', missingMsg);
+                    return returnMode === 'json'
+                        ? JSON.stringify({ ok: false, found: false, error: missingMsg })
+                        : '';
+                }
+                if (hasCompletedStatusCheck && serverPluginAvailable && !serverPluginCapabilities.agentTools) {
+                    const outdatedMsg = serverPluginOutdatedMessage
+                        || "Server Plugin update needed for /vault-read. Restart SillyTavern to auto-update, or run 'node plugins.js update' and restart.";
+                    notifyToast('warning', outdatedMsg);
+                    return returnMode === 'json'
+                        ? JSON.stringify({ ok: false, found: false, error: outdatedMsg })
+                        : '';
+                }
+
+                const resp = await fetch(`${PLUGIN_BASE}/agent/read-page`, {
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                    body: JSON.stringify(requestBody),
+                });
+                if (!resp.ok) {
+                    const rawText = await resp.text().catch(() => '');
+                    if (resp.status === 404) {
+                        const msg = formatPluginHttpError(resp.status, rawText, {
+                            endpoint: '/agent/read-page',
+                            pluginConnected: serverPluginAvailable,
+                        });
+                        if (serverPluginAvailable) {
+                            serverPluginCapabilities.agentTools = false;
+                            syncAgentFunctionTools();
+                            void refreshVaultDropdown();
+                        }
+                        notifyToast('warning', msg);
+                        return returnMode === 'json'
+                            ? JSON.stringify({ ok: false, found: false, error: msg })
+                            : '';
+                    }
+                    throw new Error(`HTTP ${resp.status}: ${rawText}`);
+                }
+                const res = await resp.json();
+                if (returnMode === 'json') {
+                    return JSON.stringify(res);
+                }
+                if (!res?.found) {
+                    return '';
+                }
+                return formatVaultReadPagePrompt(res);
+            } catch (err) {
+                console.error('[RavenVault] /vault-read error:', err);
+                return emptyResult();
+            }
+        },
+    }));
+
+    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
+        name: 'vault-neighbors',
+        helpString: 'Inspect outgoing [[wikilinks]] and incoming backlinks for a RavenVault page.',
+        returns: 'formatted graph neighbors summary or JSON result (or empty string if not found)',
+        namedArgumentList: [
+            makeNamedArg({
+                name: 'vault',
+                description: 'Explicit vaultId to inspect instead of active scoped vaults.',
+                typeList: [argTypes.STRING],
+            }),
+            makeNamedArg({
+                name: 'scope',
+                description: 'Active vault scope filter when vault= is omitted (all, global, character, group, chat).',
+                typeList: [argTypes.STRING],
+                defaultValue: 'all',
+                enumList: ['all', 'global', 'character', 'group', 'chat'],
+            }),
+            makeNamedArg({
+                name: 'direction',
+                description: 'Link direction filter: both, outgoing, or backlinks.',
+                typeList: [argTypes.STRING],
+                defaultValue: 'both',
+                enumList: ['both', 'outgoing', 'backlinks'],
+            }),
+            makeNamedArg({
+                name: 'relation',
+                description: 'Optional relationship predicate filter.',
+                typeList: [argTypes.STRING],
+            }),
+            makeNamedArg({
+                name: 'limit',
+                description: 'Max number of links returned per direction (1-100).',
+                typeList: [argTypes.NUMBER],
+            }),
+            makeNamedArg({
+                name: 'return',
+                description: 'Output format: prompt or json.',
+                typeList: [argTypes.STRING],
+                defaultValue: 'prompt',
+                enumList: ['prompt', 'json'],
+            }),
+        ],
+        unnamedArgumentList: [
+            makeUnnamedArg({
+                description: 'Page title, alias, relative path, or [[wikilink]] to inspect.',
+                typeList: [argTypes.STRING],
+                isRequired: false,
+            }),
+        ],
+        callback: async (namedArgs, unnamedArgs) => {
+            const rawReturn = String(namedArgs?.return ?? 'prompt').trim().toLowerCase() || 'prompt';
+            const returnMode = rawReturn === 'json' ? 'json' : 'prompt';
+            const emptyResult = () => (returnMode === 'json' ? JSON.stringify({ ok: true, found: false }) : '');
+
+            try {
+                const target = (Array.isArray(unnamedArgs)
+                    ? unnamedArgs.map(v => String(v ?? '')).join(' ')
+                    : String(unnamedArgs ?? '')).trim();
+                if (!target) {
+                    return emptyResult();
+                }
+
+                const settings = getSettings();
+                const context = getStContext();
+                const explicitVault = String(namedArgs?.vault ?? '').trim();
+                const hasExplicitVault = Boolean(explicitVault && explicitVault !== 'none');
+                const scopeRaw = String(namedArgs?.scope ?? 'all').trim().toLowerCase() || 'all';
+                const dirRaw = String(namedArgs?.direction ?? 'both').trim().toLowerCase() || 'both';
+                const normalizedDir = dirRaw === 'incoming' ? 'backlinks' : dirRaw;
+                const direction = ALLOWED_NEIGHBOR_DIRECTIONS.has(normalizedDir) ? normalizedDir : 'both';
+                const relationType = String(namedArgs?.relation ?? '').trim();
+                const parsedLimit = Number(namedArgs?.limit);
+                const limit = Number.isFinite(parsedLimit) && parsedLimit > 0
+                    ? Math.min(100, Math.max(1, Math.floor(parsedLimit)))
+                    : undefined;
+
+                let requestBody;
+                if (hasExplicitVault) {
+                    requestBody = {
+                        vaultId: explicitVault,
+                        externalPath: '',
+                        target,
+                        direction,
+                        ...(relationType ? { relationType } : {}),
+                        ...(limit !== undefined ? { limit } : {}),
+                        activeCharacter: context?.name2 ?? '',
+                        characterMode: settings.characterMode,
+                        knowerContextText: extractAgentSceneKnowerContext(context),
+                    };
+                } else {
+                    const tiers = resolveActiveTiers(context, { scope: scopeRaw });
+                    if (tiers.length === 0) {
+                        return emptyResult();
+                    }
+                    requestBody = {
+                        vaultId: tiers[0].vaultId,
+                        tiers,
+                        externalPath: scopeRaw === 'all' || scopeRaw === 'global' ? settings.externalPath : '',
+                        target,
+                        direction,
+                        ...(relationType ? { relationType } : {}),
+                        ...(limit !== undefined ? { limit } : {}),
+                        activeCharacter: context?.name2 ?? '',
+                        characterMode: settings.characterMode,
+                        knowerContextText: extractAgentSceneKnowerContext(context),
+                    };
+                }
+
+                if (hasCompletedStatusCheck && !serverPluginAvailable) {
+                    const missingMsg = formatPluginHttpError(404, '', { endpoint: '/status', pluginConnected: false });
+                    notifyToast('warning', missingMsg);
+                    return returnMode === 'json'
+                        ? JSON.stringify({ ok: false, found: false, error: missingMsg })
+                        : '';
+                }
+                if (hasCompletedStatusCheck && serverPluginAvailable && !serverPluginCapabilities.agentTools) {
+                    const outdatedMsg = serverPluginOutdatedMessage
+                        || "Server Plugin update needed for /vault-neighbors. Restart SillyTavern to auto-update, or run 'node plugins.js update' and restart.";
+                    notifyToast('warning', outdatedMsg);
+                    return returnMode === 'json'
+                        ? JSON.stringify({ ok: false, found: false, error: outdatedMsg })
+                        : '';
+                }
+
+                const resp = await fetch(`${PLUGIN_BASE}/agent/neighbors`, {
+                    method: 'POST',
+                    headers: getRequestHeaders(),
+                    body: JSON.stringify(requestBody),
+                });
+                if (!resp.ok) {
+                    const rawText = await resp.text().catch(() => '');
+                    if (resp.status === 404) {
+                        const msg = formatPluginHttpError(resp.status, rawText, {
+                            endpoint: '/agent/neighbors',
+                            pluginConnected: serverPluginAvailable,
+                        });
+                        if (serverPluginAvailable) {
+                            serverPluginCapabilities.agentTools = false;
+                            syncAgentFunctionTools();
+                            void refreshVaultDropdown();
+                        }
+                        notifyToast('warning', msg);
+                        return returnMode === 'json'
+                            ? JSON.stringify({ ok: false, found: false, error: msg })
+                            : '';
+                    }
+                    throw new Error(`HTTP ${resp.status}: ${rawText}`);
+                }
+                const res = await resp.json();
+                if (returnMode === 'json') {
+                    return JSON.stringify(res);
+                }
+                if (!res?.found) {
+                    return '';
+                }
+                return formatVaultNeighborsPrompt(res);
+            } catch (err) {
+                console.error('[RavenVault] /vault-neighbors error:', err);
+                return emptyResult();
+            }
         },
     }));
 }

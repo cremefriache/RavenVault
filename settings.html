@@ -1,69 +1,16 @@
 <div class="st-vault-rag-settings">
     <div class="inline-drawer">
         <div class="inline-drawer-toggle inline-drawer-header">
-            <b>RavenVault (v1.3.3)</b>
+            <b>RavenVault (v1.4.0)</b>
             <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
         </div>
         <div class="inline-drawer-content">
             <div class="flex-container flexFlowColumn gap5px st-vault-rag-drawer-body">
-                <!-- Disconnected State: Friendly 3-Step Server Plugin Setup Walkthrough -->
-                <div id="st_vault_rag_setup_walkthrough" class="st-vault-rag-card st-vault-rag-walkthrough" hidden>
-                    <div class="st-vault-rag-walkthrough-header">
-                        <i class="fa-solid fa-feather-pointed st-vault-rag-walkthrough-icon" aria-hidden="true"></i>
-                        <div class="st-vault-rag-walkthrough-heading">
-                            <div class="st-vault-rag-walkthrough-title">Finish Setting Up RavenVault</div>
-                            <small class="st-vault-rag-hint">
-                                Browser UI is installed! Enable the companion Server Plugin so RavenVault can index your Markdown notes locally.
-                            </small>
-                        </div>
-                    </div>
-
-                    <ol class="st-vault-rag-walkthrough-steps">
-                        <li class="st-vault-rag-walkthrough-step">
-                            <div class="st-vault-rag-walkthrough-step-label">
-                                <b>1. Install the Server Plugin</b>
-                                <span class="st-vault-rag-hint">(from your SillyTavern root folder)</span>
-                            </div>
-                            <div class="st-vault-rag-code-row">
-                                <code class="st-vault-rag-code-snippet">node plugins.js install https://github.com/cremefriache/RavenVault.git</code>
-                                <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-variant="outline" data-size="xs" data-copy-text="node plugins.js install https://github.com/cremefriache/RavenVault.git" title="Copy plugin install command">Copy</button>
-                            </div>
-                        </li>
-                        <li class="st-vault-rag-walkthrough-step">
-                            <div class="st-vault-rag-walkthrough-step-label">
-                                <b>2. Enable Server Plugins</b>
-                                <span class="st-vault-rag-hint">(in <code>SillyTavern/config.yaml</code>)</span>
-                            </div>
-                            <div class="st-vault-rag-code-row">
-                                <code class="st-vault-rag-code-snippet">enableServerPlugins: true</code>
-                                <button type="button" class="menu_button st-vault-rag-mini-btn st-vault-rag-copy-btn" data-variant="outline" data-size="xs" data-copy-text="enableServerPlugins: true" title="Copy config.yaml setting">Copy</button>
-                            </div>
-                        </li>
-                        <li class="st-vault-rag-walkthrough-step">
-                            <div class="st-vault-rag-walkthrough-step-label">
-                                <b>3. Restart SillyTavern</b>
-                                <span class="st-vault-rag-hint">(requires <code>Node.js v22.5+</code>)</span>
-                            </div>
-                            <small class="st-vault-rag-hint">
-                                Restart <code>node server.js</code>, then click <b>Check Connection</b> below to unlock RavenVault.
-                            </small>
-                        </li>
-                    </ol>
-
-                    <small id="st_vault_rag_setup_status" class="st-vault-rag-status is-warning" data-tone="warn" role="status" aria-live="polite">
-                        Server Plugin not detected yet. Complete the 3 steps above and click Check Connection.
-                    </small>
-
-                    <div class="st-vault-rag-action-row">
-                        <button id="st_vault_rag_recheck_btn" type="button" class="menu_button st-vault-rag-primary-btn" data-variant="primary" data-size="md" title="Check if the RavenVault Server Plugin is now online">
-                            <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
-                            <span>Check Connection</span>
-                        </button>
-                    </div>
-                </div>
+                <!-- Disconnected State Slot (hydrated by createWalkthroughView in molecules.js) -->
+                <div id="st_vault_rag_setup_walkthrough" class="st-vault-rag-card st-vault-rag-walkthrough" hidden></div>
 
                 <div id="st_vault_rag_connected_view" class="flex-container flexFlowColumn gap5px">
-                <!-- Null-State Hero (populated by createOnboardingCard when 0 vaults or 0 total notes) -->
+                <!-- Null-State Hero Slot (hydrated by createOnboardingCard when 0 vaults or 0 total notes) -->
                 <div id="st_vault_rag_empty_onboarding" class="st-vault-rag-card st-vault-rag-onboarding-hero" hidden></div>
 
                 <!-- Chunk 1: Status & Control -->
@@ -94,6 +41,11 @@
                             <span id="st_vault_rag_active_vault_count" class="rv-badge" data-tone="neutral" hidden>0 notes</span>
                         </label>
                         <select id="st_vault_rag_vault_id" class="text_pole st-vault-rag-field-control rv-field-control"></select>
+                    </div>
+
+                    <div id="st_vault_rag_external_path_row" class="st-vault-rag-external-path-row" hidden>
+                        <small id="st_vault_rag_external_path_text" class="st-vault-rag-external-path-text"></small>
+                        <button id="st_vault_rag_clear_external_path_btn" type="button" class="menu_button st-vault-rag-mini-btn" data-variant="outline" data-size="xs" title="Clear external folder override and return to managed vaults">Clear</button>
                     </div>
 
                     <div class="st-vault-rag-action-row">
@@ -132,46 +84,14 @@
                     </details>
                 </div>
 
-                <!-- Chunk 3: Import & Add Lore (Elevated outside Advanced) -->
+                <!-- Chunk 3: Import & Add Lore (Elevated outside Advanced; slots hydrated by molecules.js) -->
                 <details id="st_vault_rag_import_details" class="st-vault-rag-details">
                     <summary id="st_vault_rag_import_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
                         <span>Import &amp; Add Lore</span>
                     </summary>
                     <div class="st-vault-rag-advanced-body">
-                        <div id="st_vault_rag_drawer_import_slot">
-                            <div class="st-vault-rag-subsection">
-                                <div class="rv-section-header">
-                                    <div class="st-vault-rag-card-title">Import &amp; Add Lore</div>
-                                    <small id="st_vault_rag_drawer_import_target" class="st-vault-rag-hint">
-                                        Importing into: default
-                                    </small>
-                                </div>
-                                <div class="st-vault-rag-btn-grid">
-                                    <label class="menu_button textAlignCenter" data-variant="secondary" data-size="sm" for="st_vault_rag_import_md" title="Import one or more .md, .txt, .pdf, .docx, or .epub files directly into the active vault (0 LLM calls)">
-                                        <i class="fa-solid fa-file-import" aria-hidden="true"></i>
-                                        <span>Import Notes &amp; Docs</span>
-                                    </label>
-                                    <input id="st_vault_rag_import_md" type="file" accept=".md,.markdown,.txt,.pdf,.docx,.epub" multiple hidden />
-
-                                    <label class="menu_button textAlignCenter" data-variant="secondary" data-size="sm" for="st_vault_rag_import_folder" title="Import an Obsidian or world lore folder (.md and .txt) while preserving subfolders">
-                                        <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
-                                        <span>Import Obsidian Folder</span>
-                                    </label>
-                                    <input id="st_vault_rag_import_folder" type="file" webkitdirectory directory multiple hidden />
-
-                                    <label class="menu_button textAlignCenter" data-variant="secondary" data-size="sm" for="st_vault_rag_import_lorebook" title="Convert one or more SillyTavern Lorebook .json files into cross-linked Markdown notes (0 LLM calls)">
-                                        <i class="fa-solid fa-book" aria-hidden="true"></i>
-                                        <span>Import Lorebook .json</span>
-                                    </label>
-                                    <input id="st_vault_rag_import_lorebook" type="file" accept=".json" multiple hidden />
-
-                                    <button id="st_vault_rag_import_active_wi" type="button" class="menu_button textAlignCenter" data-variant="secondary" data-size="sm" title="Import Active Character's Bound World Info or Character Book">
-                                        <i class="fa-solid fa-book-atlas" aria-hidden="true"></i>
-                                        <span>Import Character World Info</span>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
+                        <div id="st_vault_rag_drawer_import_slot"></div>
 
                         <details id="st_vault_rag_drawer_compiler_details" class="st-vault-rag-inline-details">
                             <summary id="st_vault_rag_drawer_compiler_summary" class="st-vault-rag-inline-summary">
@@ -179,38 +99,7 @@
                                 <span>Optional: AI Wiki Compiler</span>
                             </summary>
                             <div class="st-vault-rag-inline-details-body">
-                                <div id="st_vault_rag_compiler_card" class="st-vault-rag-subsection">
-                                    <small class="st-vault-rag-hint">
-                                        Optional LLM-powered document splitter that turns raw lore docs into cross-linked Obsidian wiki pages. Standard imports above use 0 LLM calls.
-                                    </small>
-                                    <div class="st-vault-rag-field-row rv-field" title="Choose between SillyTavern's currently connected LLM API or a custom OpenAI-compatible /v1 endpoint.">
-                                        <label for="st_vault_rag_compiler_source" class="st-vault-rag-field-label">Compiler LLM:</label>
-                                        <select id="st_vault_rag_compiler_source" class="text_pole st-vault-rag-field-control rv-field-control">
-                                            <option value="st_active">SillyTavern Active API</option>
-                                            <option value="custom">Custom OpenAI-Compatible /v1 Endpoint</option>
-                                        </select>
-                                    </div>
-                                    <div id="st_vault_rag_compiler_custom_box" class="st-vault-rag-subpanel flex-container flexFlowColumn gap5px" hidden>
-                                        <div class="st-vault-rag-field-row rv-field" title="OpenAI-compatible /v1 endpoint used only by 'AI Compile Doc to Wiki' (e.g. KoboldCpp :5001/v1, Ollama :11434/v1, LM Studio :1234/v1).">
-                                            <label for="st_vault_rag_compiler_api_url" class="st-vault-rag-field-label">Compiler LLM URL:</label>
-                                            <input id="st_vault_rag_compiler_api_url" type="text" class="text_pole st-vault-rag-field-control rv-field-control" placeholder="http://127.0.0.1:5001/v1" value="http://127.0.0.1:5001/v1" />
-                                        </div>
-                                        <div class="flex-container gap5px">
-                                            <button id="st_vault_rag_test_compiler_btn" type="button" class="menu_button flex1 textAlignCenter" data-variant="secondary" data-size="sm">
-                                                <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
-                                                <span>Test Compiler</span>
-                                            </button>
-                                        </div>
-                                    </div>
-                                    <small id="st_vault_rag_compiler_status" class="st-vault-rag-status is-warning" data-tone="warn" role="status" aria-live="polite">
-                                        Disconnected &mdash; connect an LLM in SillyTavern's API panel to enable
-                                    </small>
-                                    <label id="st_vault_rag_compile_doc_label" for="st_vault_rag_compile_doc" class="menu_button textAlignCenter st-vault-rag-compile-btn st-vault-rag-btn-disabled is-disabled" data-variant="secondary" data-size="sm" aria-disabled="true" title="Optional AI wiki-splitter: send one or more raw documents to your selected Compiler LLM to generate cross-linked Obsidian wiki pages">
-                                        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                                        <span>AI Compile Doc to Wiki</span>
-                                    </label>
-                                    <input id="st_vault_rag_compile_doc" type="file" accept=".txt,.md,.pdf,.docx,.epub" multiple hidden disabled />
-                                </div>
+                                <div id="st_vault_rag_compiler_card" class="st-vault-rag-subsection"></div>
                             </div>
                         </details>
                     </div>
@@ -219,6 +108,7 @@
                 <!-- Chunk 4: Live Retrieval Readout -->
                 <details id="st_vault_rag_preview_details" class="st-vault-rag-details">
                     <summary id="st_vault_rag_preview_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
                         <span>Last turn: waiting for chat...</span>
                     </summary>
                     <div class="st-vault-rag-advanced-body">
@@ -231,6 +121,7 @@
                 <!-- Chunk 5a: Retrieval & Privacy -->
                 <details id="st_vault_rag_retrieval_details" class="st-vault-rag-details">
                     <summary id="st_vault_rag_retrieval_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
                         <span>Retrieval &amp; Privacy</span>
                     </summary>
                     <div class="st-vault-rag-advanced-body">
@@ -261,12 +152,18 @@
                             <input id="st_vault_rag_scan_wi" type="checkbox" />
                             <span>Also trigger World Info from retrieved lore</span>
                         </label>
+
+                        <label class="checkbox_label" for="st_vault_rag_agent_tools" title="Opt-in: registers read-only SillyTavern function tools (vault_search, vault_read_page, vault_neighbors) for multi-hop lore lookups when tool calling is enabled. Off by default.">
+                            <input id="st_vault_rag_agent_tools" type="checkbox" />
+                            <span>Allow AI tool lookups (Multi-hop Function Calling)</span>
+                        </label>
                     </div>
                 </details>
 
                 <!-- Chunk 5b: Advanced: Engine & Prompt -->
                 <details id="st_vault_rag_advanced_details" class="st-vault-rag-details">
                     <summary id="st_vault_rag_advanced_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
                         <span>Advanced: Engine &amp; Prompt</span>
                     </summary>
                     <div class="st-vault-rag-advanced-body">

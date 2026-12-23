@@ -5,8 +5,8 @@
     "files": "0644",
     "directories": "0755"
   },
-  "version": "1.3.3",
-  "runtimeSha256": "a0d12ce696ec8be10233514eb48daaa7d292a5c10a11e4eec69146bc2c2f0970",
+  "version": "1.4.0",
+  "runtimeSha256": "41f020b65873a254411cc43cae2dd15a89f62430b8d7d09c203c1963abca6876",
   "files": {
     ".github/workflows/check.yml": {
       "bytes": 327,
@@ -17,8 +17,8 @@
       "sha256": "44f2b1fd30860826586d86bdfe8e1437d0d1382bbb6bec6e12a5f6704b0e36c2"
     },
     "CHANGELOG.txt": {
-      "bytes": 12716,
-      "sha256": "07d9f4e7f1cb7a5f9de930ac2411fdcdd352da4a5564b2e9b0c89cd252f52984"
+      "bytes": 18244,
+      "sha256": "90bcfe19060673a6c3304448756b45bbcbf62ae81a84f1a49b571159b1bd56a6"
     },
     "CONTRIBUTING.md": {
       "bytes": 934,
@@ -29,12 +29,16 @@
       "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
     },
     "README.md": {
-      "bytes": 14761,
-      "sha256": "82ebf93ad4a6584684804a62ea1b66c05515a8c7796853e7822e50977fa1a892"
+      "bytes": 21912,
+      "sha256": "9163095e23a64b764f57e14f336086ff5ce1cda6242f284065056a3a70bbbfdb"
     },
     "ROADMAP.md": {
-      "bytes": 2660,
-      "sha256": "cc82b4bb894d8c5a7b2b672c7c20dc188193be49de1b5943c1d1b91625bf28e0"
+      "bytes": 4241,
+      "sha256": "f4e68ae62b183037e5d7dbe8d0e25f91ac30c55124ec13abc2184eadea51af0b"
+    },
+    "assets/ravenvault-banner.jpg": {
+      "bytes": 56312,
+      "sha256": "f168d47f355f5b70effaa591e6ca2d88e8704d9578d01e755030ff83cfb40e07"
     },
     "core/doc-compiler.mjs": {
       "bytes": 83841,
@@ -49,48 +53,52 @@
       "sha256": "0ade21137abb9a5466fb2f152cb2738f9505cf8ce348cfe6b08a79c32124d6c2"
     },
     "core/markdown-parser.mjs": {
-      "bytes": 29950,
-      "sha256": "a676cf08ad9a1222e005116ff82da35fb4c9591a8b15f8c1de5c9cbb108439ce"
+      "bytes": 66537,
+      "sha256": "fa362a9a5714f66d8d9d2658ba5d37c0d4bc3e4be056de27abba741cb89ceb0f"
     },
     "core/vault-index.mjs": {
-      "bytes": 121864,
-      "sha256": "7eccb70a73fdf9279e7e134e9a2638a97e41a9716361351d4be54d4521a170a2"
+      "bytes": 143365,
+      "sha256": "06aefa6b872f2fdeefa89fd2bdaa881fcdca99be36a5328ed0dc3e8f01003ae7"
     },
     "index.js": {
-      "bytes": 204799,
-      "sha256": "a0d12ce696ec8be10233514eb48daaa7d292a5c10a11e4eec69146bc2c2f0970"
+      "bytes": 307219,
+      "sha256": "41f020b65873a254411cc43cae2dd15a89f62430b8d7d09c203c1963abca6876"
     },
     "manifest.json": {
       "bytes": 466,
-      "sha256": "e7daba9eb59bb88089f59fb630a4002ee768cf804a8cad40ea1d069ea4d7d9e7"
+      "sha256": "fc2977b1d98b686410c73810fc37b3626d4a8c67a47eab82e064cf43c42cc51a"
     },
     "molecules.js": {
-      "bytes": 57836,
-      "sha256": "6dfd507dcdad6db53f4f5d230a446d8632aa83d0015a743e1df3026df2dd296b"
+      "bytes": 179184,
+      "sha256": "7d946a9fdd03fc9306aec57ed9ac28f5ac45fb01a285622dd7245e6d12569023"
     },
     "package.json": {
-      "bytes": 653,
-      "sha256": "4bb874746a5e9b9cd011d77a2f3d2b3ecdc65bddc3b09342d638b2e912754e6f"
+      "bytes": 689,
+      "sha256": "6515a8a5b52ac51dd6f1bf89ba9a37e67c7202d8ddd25b86f41185e9fd9bb57a"
     },
     "server-plugin/index.mjs": {
-      "bytes": 117008,
-      "sha256": "b705d9d46303da2684dde06c9e6a333d8355630090dfab6a7fa71e013e7e67e8"
+      "bytes": 141920,
+      "sha256": "da69b83011aa675c37bec53ecb3869253fb0baeee4c72469e4326d142fab7878"
     },
     "settings.html": {
-      "bytes": 29608,
-      "sha256": "83c5fac611ade42f8c11b50798088a56b32eb30aa040649b71774dd37912dfa6"
+      "bytes": 20583,
+      "sha256": "5a3d062b7ec9f6d280a2ef4eb00bf8aaccf469b8ef45895db07848f237a0fefd"
     },
     "style.css": {
-      "bytes": 38787,
-      "sha256": "cf7a4ecf66cc43a299b7a0dee88d1955f7d76125af14b616a395cc1ce8c4767a"
+      "bytes": 57584,
+      "sha256": "577dddca6ef178526fc330b8a54a564dcc5b6b4eb9516aeb8122756b1a2bf4d4"
     },
     "test/ravenvault.test.mjs": {
-      "bytes": 14840,
-      "sha256": "d5f9a54d9ee80bc535bffee69caa01d237523f5a35419544b62f78d441f61f4f"
+      "bytes": 44386,
+      "sha256": "83305c4c0021d4312a9389da889e85e29c4ce90083cf33f30abdd0c63cf0498a"
     },
     "tools/vault-cli.mjs": {
       "bytes": 14647,
       "sha256": "bbe6b7238adc0e8a02ff90c7c3e02b3e01d6e7955aee991edf9f5296bdef0f03"
+    },
+    "tools/vault-mcp.mjs": {
+      "bytes": 34429,
+      "sha256": "9460f2311eeb8e1dc18722bf334b8b27b9bebd0ab8f7c80d93bf8e87cb5914fe"
     },
     "tools/verify-public-export.mjs": {
       "bytes": 2185,

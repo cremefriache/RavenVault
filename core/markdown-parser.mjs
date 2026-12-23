@@ -15,18 +15,23 @@ import path from 'node:path';
 
 const MEDIA_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|svg|bmp|mp3|wav|ogg|flac|mp4|webm|pdf)$/i;
 
-let cachedYamlParser = undefined;
+let cachedYamlEngine = undefined;
 
 /**
  * Dynamically resolves `yaml` from SillyTavern's `node_modules` when available,
- * falling back to a lightweight built-in frontmatter parser so standalone tests never break.
+ * falling back to a strict 0-dependency frontmatter YAML engine so standalone tests never break.
  */
-export function resolveYamlParser(candidateHostDirs = []) {
-    if (cachedYamlParser !== undefined) return cachedYamlParser;
+export function resolveYamlEngine(candidateHostDirs = []) {
+    const extraDirs = Array.isArray(candidateHostDirs) ? candidateHostDirs.filter(Boolean) : [];
+    if (cachedYamlEngine !== undefined) {
+        if (!cachedYamlEngine.isFallback || extraDirs.length === 0) {
+            return cachedYamlEngine;
+        }
+    }
 
     const roots = [
         process.cwd(),
-        ...candidateHostDirs.filter(Boolean),
+        ...extraDirs,
         process.env.SILLYTAVERN_DIR || '',
     ];
 
@@ -36,17 +41,32 @@ export function resolveYamlParser(candidateHostDirs = []) {
         try {
             const req = createRequire(pkgPath);
             const YAML = req('yaml');
-            if (typeof YAML?.parse === 'function') {
-                cachedYamlParser = text => YAML.parse(text);
-                return cachedYamlParser;
+            if (typeof YAML?.parse === 'function' && typeof YAML?.stringify === 'function') {
+                cachedYamlEngine = {
+                    parse: text => YAML.parse(text),
+                    stringify: obj => YAML.stringify(obj),
+                    isFallback: false,
+                };
+                return cachedYamlEngine;
             }
         } catch {
             // Try next candidate root.
         }
     }
 
-    cachedYamlParser = fallbackParseSimpleYaml;
-    return cachedYamlParser;
+    cachedYamlEngine = {
+        parse: fallbackParseYamlStrict,
+        stringify: fallbackStringifyYaml,
+        isFallback: true,
+    };
+    return cachedYamlEngine;
+}
+
+/**
+ * Backward-compatible alias returning the resolved YAML parse function.
+ */
+export function resolveYamlParser(candidateHostDirs = []) {
+    return resolveYamlEngine(candidateHostDirs).parse;
 }
 
 function unquoteScalar(raw) {
@@ -159,6 +179,19 @@ function looksLikeYamlBlock(yamlText) {
     return hasKey;
 }
 
+function setSafeProperty(obj, key, value) {
+    if (key === '__proto__') {
+        Object.defineProperty(obj, key, {
+            value,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        });
+    } else {
+        obj[key] = value;
+    }
+}
+
 function fallbackParseSimpleYaml(yamlText) {
     const out = {};
     const lines = yamlText.split('\n');
@@ -183,20 +216,606 @@ function fallbackParseSimpleYaml(yamlText) {
         const [, key, restRaw] = kvMatch;
         const rest = restRaw.trim();
         if (!rest) {
-            out[key] = [];
-            currentListKey = key;
+            setSafeProperty(out, key, []);
+            currentListKey = key === '__proto__' ? null : key;
             continue;
         }
 
         currentListKey = null;
         if (rest.startsWith('[') && rest.endsWith(']')) {
             const inner = rest.slice(1, -1).trim();
-            out[key] = inner ? splitInlineYamlArray(inner) : [];
+            setSafeProperty(out, key, inner ? splitInlineYamlArray(inner) : []);
         } else {
-            out[key] = unquoteScalar(rest);
+            setSafeProperty(out, key, unquoteScalar(rest));
         }
     }
     return out;
+}
+
+function parseDoubleQuotedYamlString(str, startIdx, lineNum) {
+    let out = '';
+    let i = startIdx + 1;
+    while (i < str.length) {
+        const ch = str[i];
+        if (ch === '"') {
+            return { value: out, nextIdx: i + 1 };
+        }
+        if (ch === '\\') {
+            if (i + 1 >= str.length) {
+                throw new Error(`Line ${lineNum}: Unterminated escape sequence in double-quoted string.`);
+            }
+            const esc = str[i + 1];
+            if (esc === '"') out += '"';
+            else if (esc === '\\') out += '\\';
+            else if (esc === 'n') out += '\n';
+            else if (esc === 'r') out += '\r';
+            else if (esc === 't') out += '\t';
+            else if (esc === '/') out += '/';
+            else if (esc === '0') out += '\0';
+            else out += esc;
+            i += 2;
+            continue;
+        }
+        out += ch;
+        i += 1;
+    }
+    throw new Error(`Line ${lineNum}: Unclosed double-quoted string.`);
+}
+
+function parseSingleQuotedYamlString(str, startIdx, lineNum) {
+    let out = '';
+    let i = startIdx + 1;
+    while (i < str.length) {
+        const ch = str[i];
+        if (ch === "'") {
+            if (str[i + 1] === "'") {
+                out += "'";
+                i += 2;
+                continue;
+            }
+            return { value: out, nextIdx: i + 1 };
+        }
+        out += ch;
+        i += 1;
+    }
+    throw new Error(`Line ${lineNum}: Unclosed single-quoted string.`);
+}
+
+function findMatchingInlineDelimiter(str, openIdx, openCh, closeCh, lineNum) {
+    let depth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+    for (let i = openIdx; i < str.length; i++) {
+        const ch = str[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (inDouble && ch === '\\') {
+            escaped = true;
+            continue;
+        }
+        if (!inSingle && ch === '"') {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (!inDouble && ch === "'") {
+            if (inSingle && str[i + 1] === "'") {
+                i += 1;
+                continue;
+            }
+            inSingle = !inSingle;
+            continue;
+        }
+        if (inSingle || inDouble) continue;
+        if (ch === openCh) depth += 1;
+        else if (ch === closeCh) {
+            depth -= 1;
+            if (depth === 0) return i;
+            if (depth < 0) {
+                throw new Error(`Line ${lineNum}: Unexpected '${closeCh}'.`);
+            }
+        }
+    }
+    throw new Error(`Line ${lineNum}: Unclosed inline delimiter '${openCh}'.`);
+}
+
+function splitTopLevelFlowItems(inner, lineNum) {
+    const parts = [];
+    let start = 0;
+    let bracketDepth = 0;
+    let braceDepth = 0;
+    let inSingle = false;
+    let inDouble = false;
+    let escaped = false;
+
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (inDouble && ch === '\\') {
+            escaped = true;
+            continue;
+        }
+        if (!inSingle && ch === '"') {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (!inDouble && ch === "'") {
+            if (inSingle && inner[i + 1] === "'") {
+                i += 1;
+                continue;
+            }
+            inSingle = !inSingle;
+            continue;
+        }
+        if (inSingle || inDouble) continue;
+        if (ch === '[') bracketDepth += 1;
+        else if (ch === ']') {
+            bracketDepth -= 1;
+            if (bracketDepth < 0) throw new Error(`Line ${lineNum}: Mismatched ']' in inline expression.`);
+        } else if (ch === '{') braceDepth += 1;
+        else if (ch === '}') {
+            braceDepth -= 1;
+            if (braceDepth < 0) throw new Error(`Line ${lineNum}: Mismatched '}' in inline expression.`);
+        } else if (ch === ',' && bracketDepth === 0 && braceDepth === 0) {
+            parts.push(inner.slice(start, i));
+            start = i + 1;
+        }
+    }
+
+    if (inDouble) throw new Error(`Line ${lineNum}: Unclosed double-quoted string.`);
+    if (inSingle) throw new Error(`Line ${lineNum}: Unclosed single-quoted string.`);
+    if (bracketDepth !== 0) throw new Error(`Line ${lineNum}: Unclosed '[' in inline expression.`);
+    if (braceDepth !== 0) throw new Error(`Line ${lineNum}: Unclosed '{' in inline expression.`);
+    parts.push(inner.slice(start));
+    return parts;
+}
+
+function parseInlineYamlValue(raw, lineNum) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return null;
+
+    if (trimmed.startsWith('"')) {
+        const res = parseDoubleQuotedYamlString(trimmed, 0, lineNum);
+        if (trimmed.slice(res.nextIdx).trim() !== '') {
+            throw new Error(`Line ${lineNum}: Unexpected trailing characters after double-quoted string.`);
+        }
+        return res.value;
+    }
+
+    if (trimmed.startsWith("'")) {
+        const res = parseSingleQuotedYamlString(trimmed, 0, lineNum);
+        if (trimmed.slice(res.nextIdx).trim() !== '') {
+            throw new Error(`Line ${lineNum}: Unexpected trailing characters after single-quoted string.`);
+        }
+        return res.value;
+    }
+
+    if (trimmed.startsWith('[')) {
+        const closeIdx = findMatchingInlineDelimiter(trimmed, 0, '[', ']', lineNum);
+        if (trimmed.slice(closeIdx + 1).trim() !== '') {
+            throw new Error(`Line ${lineNum}: Unexpected trailing characters after inline array.`);
+        }
+        const inner = trimmed.slice(1, closeIdx).trim();
+        if (!inner) return [];
+        const rawItems = splitTopLevelFlowItems(inner, lineNum);
+        const out = [];
+        for (let idx = 0; idx < rawItems.length; idx++) {
+            const itemStr = rawItems[idx].trim();
+            if (!itemStr) {
+                if (idx === rawItems.length - 1 && out.length > 0) continue;
+                throw new Error(`Line ${lineNum}: Empty element in inline array.`);
+            }
+            out.push(parseInlineYamlValue(itemStr, lineNum));
+        }
+        return out;
+    }
+
+    if (trimmed.startsWith('{')) {
+        const closeIdx = findMatchingInlineDelimiter(trimmed, 0, '{', '}', lineNum);
+        if (trimmed.slice(closeIdx + 1).trim() !== '') {
+            throw new Error(`Line ${lineNum}: Unexpected trailing characters after inline object.`);
+        }
+        const inner = trimmed.slice(1, closeIdx).trim();
+        if (!inner) return {};
+        const rawEntries = splitTopLevelFlowItems(inner, lineNum);
+        const obj = {};
+        for (let idx = 0; idx < rawEntries.length; idx++) {
+            const entryStr = rawEntries[idx].trim();
+            if (!entryStr) {
+                if (idx === rawEntries.length - 1 && Object.keys(obj).length > 0) continue;
+                throw new Error(`Line ${lineNum}: Empty entry in inline object.`);
+            }
+            let key = '';
+            let valRaw = '';
+            if (entryStr.startsWith('"')) {
+                const kRes = parseDoubleQuotedYamlString(entryStr, 0, lineNum);
+                const after = entryStr.slice(kRes.nextIdx);
+                const m = after.match(/^\s*:(.*)$/);
+                if (!m) throw new Error(`Line ${lineNum}: Missing ':' in inline object entry.`);
+                key = kRes.value;
+                valRaw = m[1];
+            } else if (entryStr.startsWith("'")) {
+                const kRes = parseSingleQuotedYamlString(entryStr, 0, lineNum);
+                const after = entryStr.slice(kRes.nextIdx);
+                const m = after.match(/^\s*:(.*)$/);
+                if (!m) throw new Error(`Line ${lineNum}: Missing ':' in inline object entry.`);
+                key = kRes.value;
+                valRaw = m[1];
+            } else {
+                const colonIdx = entryStr.indexOf(':');
+                if (colonIdx <= 0) {
+                    throw new Error(`Line ${lineNum}: Invalid inline object entry '${entryStr}'.`);
+                }
+                key = entryStr.slice(0, colonIdx).trim();
+                valRaw = entryStr.slice(colonIdx + 1);
+            }
+            setSafeProperty(obj, key, valRaw.trim() === '' ? null : parseInlineYamlValue(valRaw, lineNum));
+        }
+        return obj;
+    }
+
+    if (trimmed.startsWith(']') || trimmed.startsWith('}')) {
+        throw new Error(`Line ${lineNum}: Unexpected '${trimmed[0]}' in scalar value.`);
+    }
+
+    if (trimmed === 'true') return true;
+    if (trimmed === 'false') return false;
+    if (trimmed === 'null' || trimmed === '~') return null;
+    if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+        const num = Number(trimmed);
+        if (Number.isFinite(num)) return num;
+    }
+    return trimmed;
+}
+
+function parseYamlMappingLine(text, lineNum) {
+    if (text.startsWith('"')) {
+        const kRes = parseDoubleQuotedYamlString(text, 0, lineNum);
+        const after = text.slice(kRes.nextIdx);
+        const m = after.match(/^\s*:(?:\s+(.*)|)$/);
+        if (!m) return null;
+        return {
+            key: kRes.value,
+            hasInlineValue: m[1] !== undefined && m[1].trim() !== '',
+            rawValue: m[1] ?? '',
+        };
+    }
+    if (text.startsWith("'")) {
+        const kRes = parseSingleQuotedYamlString(text, 0, lineNum);
+        const after = text.slice(kRes.nextIdx);
+        const m = after.match(/^\s*:(?:\s+(.*)|)$/);
+        if (!m) return null;
+        return {
+            key: kRes.value,
+            hasInlineValue: m[1] !== undefined && m[1].trim() !== '',
+            rawValue: m[1] ?? '',
+        };
+    }
+    const colonMatch = text.match(/^(.+?):(?:\s+(.*)|)$/);
+    if (!colonMatch) return null;
+    const key = colonMatch[1].trim();
+    if (!key) {
+        throw new Error(`Line ${lineNum}: Empty mapping key is not allowed.`);
+    }
+    const rawValue = colonMatch[2] ?? '';
+    return {
+        key,
+        hasInlineValue: rawValue.trim() !== '',
+        rawValue,
+    };
+}
+
+function isYamlSequenceLine(text) {
+    return text === '-' || /^-\s/.test(text);
+}
+
+function parseYamlBlockSequence(items, startIdx, seqIndent) {
+    const arr = [];
+    let idx = startIdx;
+
+    while (idx < items.length) {
+        const item = items[idx];
+        if (item.indent < seqIndent) break;
+        if (item.indent > seqIndent) {
+            throw new Error(`Line ${item.lineNum}: Unexpected indentation in sequence (expected ${seqIndent} spaces, got ${item.indent}).`);
+        }
+        if (!isYamlSequenceLine(item.text)) {
+            break;
+        }
+
+        const afterDashRaw = item.text.slice(1);
+        const leadingAfterDash = afterDashRaw.match(/^\s*/)[0].length;
+        const rest = afterDashRaw.trim();
+        const itemContentIndent = seqIndent + 1 + leadingAfterDash;
+        idx += 1;
+
+        if (!rest) {
+            if (idx < items.length && items[idx].indent > seqIndent) {
+                const next = items[idx];
+                if (isYamlSequenceLine(next.text)) {
+                    const subSeq = parseYamlBlockSequence(items, idx, next.indent);
+                    arr.push(subSeq.value);
+                    idx = subSeq.nextIdx;
+                } else {
+                    const subMap = parseYamlBlockMapping(items, idx, next.indent);
+                    arr.push(subMap.value);
+                    idx = subMap.nextIdx;
+                }
+            } else {
+                arr.push(null);
+            }
+            continue;
+        }
+
+        const inlineKv = parseYamlMappingLine(rest, item.lineNum);
+        if (inlineKv) {
+            const obj = {};
+            if (inlineKv.hasInlineValue) {
+                setSafeProperty(obj, inlineKv.key, parseInlineYamlValue(inlineKv.rawValue, item.lineNum));
+            } else if (idx < items.length && items[idx].indent > itemContentIndent) {
+                const next = items[idx];
+                if (isYamlSequenceLine(next.text)) {
+                    const subSeq = parseYamlBlockSequence(items, idx, next.indent);
+                    setSafeProperty(obj, inlineKv.key, subSeq.value);
+                    idx = subSeq.nextIdx;
+                } else {
+                    const subMap = parseYamlBlockMapping(items, idx, next.indent);
+                    setSafeProperty(obj, inlineKv.key, subMap.value);
+                    idx = subMap.nextIdx;
+                }
+            } else if (idx < items.length && items[idx].indent === itemContentIndent && isYamlSequenceLine(items[idx].text)) {
+                const subSeq = parseYamlBlockSequence(items, idx, items[idx].indent);
+                setSafeProperty(obj, inlineKv.key, subSeq.value);
+                idx = subSeq.nextIdx;
+            } else {
+                setSafeProperty(obj, inlineKv.key, null);
+            }
+
+            if (idx < items.length && items[idx].indent === itemContentIndent && !isYamlSequenceLine(items[idx].text)) {
+                const moreMap = parseYamlBlockMapping(items, idx, itemContentIndent);
+                for (const [mk, mv] of Object.entries(moreMap.value)) {
+                    setSafeProperty(obj, mk, mv);
+                }
+                idx = moreMap.nextIdx;
+            } else if (idx < items.length && items[idx].indent > seqIndent && items[idx].indent !== itemContentIndent) {
+                throw new Error(`Line ${items[idx].lineNum}: Unexpected indentation inside sequence mapping item.`);
+            }
+            arr.push(obj);
+        } else {
+            arr.push(parseInlineYamlValue(rest, item.lineNum));
+        }
+    }
+
+    return { value: arr, nextIdx: idx };
+}
+
+function parseYamlBlockMapping(items, startIdx, mapIndent) {
+    const obj = {};
+    let idx = startIdx;
+
+    while (idx < items.length) {
+        const item = items[idx];
+        if (item.indent < mapIndent) break;
+        if (item.indent > mapIndent) {
+            throw new Error(`Line ${item.lineNum}: Unexpected indentation (expected ${mapIndent} spaces, got ${item.indent}).`);
+        }
+        if (isYamlSequenceLine(item.text)) {
+            throw new Error(`Line ${item.lineNum}: Unexpected sequence item '-' inside mapping.`);
+        }
+        const kv = parseYamlMappingLine(item.text, item.lineNum);
+        if (!kv) {
+            throw new Error(`Line ${item.lineNum}: Invalid YAML mapping entry '${item.text}'.`);
+        }
+        idx += 1;
+
+        if (kv.hasInlineValue) {
+            setSafeProperty(obj, kv.key, parseInlineYamlValue(kv.rawValue, item.lineNum));
+        } else if (idx >= items.length) {
+            setSafeProperty(obj, kv.key, null);
+        } else {
+            const next = items[idx];
+            if (next.indent < mapIndent) {
+                setSafeProperty(obj, kv.key, null);
+            } else if (next.indent === mapIndent) {
+                if (isYamlSequenceLine(next.text)) {
+                    const seqRes = parseYamlBlockSequence(items, idx, next.indent);
+                    setSafeProperty(obj, kv.key, seqRes.value);
+                    idx = seqRes.nextIdx;
+                } else {
+                    setSafeProperty(obj, kv.key, null);
+                }
+            } else if (isYamlSequenceLine(next.text)) {
+                const seqRes = parseYamlBlockSequence(items, idx, next.indent);
+                setSafeProperty(obj, kv.key, seqRes.value);
+                idx = seqRes.nextIdx;
+            } else {
+                const subMapRes = parseYamlBlockMapping(items, idx, next.indent);
+                setSafeProperty(obj, kv.key, subMapRes.value);
+                idx = subMapRes.nextIdx;
+            }
+        }
+    }
+
+    return { value: obj, nextIdx: idx };
+}
+
+/**
+ * Deterministic, 0-dependency strict YAML frontmatter parser.
+ * Supports scalars, inline & block arrays, nested objects, comments, and strict error detection.
+ */
+export function fallbackParseYamlStrict(yamlText) {
+    const normalized = String(yamlText ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+    const rawLines = normalized.split('\n');
+    const items = [];
+
+    for (let i = 0; i < rawLines.length; i++) {
+        const rawLine = rawLines[i];
+        const lineNum = i + 1;
+        const leading = rawLine.match(/^[ \t]*/)[0];
+        if (leading.includes('\t') && rawLine.trim().length > 0) {
+            throw new Error(`Line ${lineNum}: Tab indentation is not allowed in YAML.`);
+        }
+        const noComment = stripYamlComment(rawLine);
+        if (!noComment.trim()) continue;
+        const indent = leading.length;
+        const text = noComment.slice(indent).trimEnd();
+        items.push({ lineNum, indent, text });
+    }
+
+    if (items.length === 0) return {};
+
+    const first = items[0];
+    if (isYamlSequenceLine(first.text)) {
+        throw new Error(`Line ${first.lineNum}: YAML frontmatter root must be an object mapping, not a sequence.`);
+    }
+    const firstKv = parseYamlMappingLine(first.text, first.lineNum);
+    if (!firstKv) {
+        throw new Error(`Line ${first.lineNum}: Expected YAML key-value mapping at frontmatter root.`);
+    }
+
+    const res = parseYamlBlockMapping(items, 0, first.indent);
+    if (res.nextIdx < items.length) {
+        const leftover = items[res.nextIdx];
+        throw new Error(`Line ${leftover.lineNum}: Unexpected indentation alignment.`);
+    }
+    return res.value;
+}
+
+const YAML_IDENTIFIER_KEY_RE = /^[A-Za-z0-9_.-]+$/;
+const YAML_UNSAFE_PLAIN_CHAR_RE = /[:#{}\[\],&*!|>'"%@`\\]/;
+const YAML_CONTROL_ESCAPE_RE = /[\n\r\t]/;
+const YAML_LITERAL_WORD_RE = /^(?:true|false|yes|no|on|off|null|~|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)$/i;
+
+function quoteYamlDoubleString(str) {
+    const escaped = String(str)
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\n/g, '\\n')
+        .replace(/\r/g, '\\r')
+        .replace(/\t/g, '\\t');
+    return `"${escaped}"`;
+}
+
+function formatYamlKey(key) {
+    const str = String(key ?? '');
+    if (!str || !YAML_IDENTIFIER_KEY_RE.test(str) || YAML_LITERAL_WORD_RE.test(str)) {
+        return quoteYamlDoubleString(str);
+    }
+    return str;
+}
+
+function formatYamlScalar(value) {
+    if (value === null || value === undefined) return 'null';
+    if (typeof value === 'boolean') return value ? 'true' : 'false';
+    if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'null';
+    const str = String(value);
+    if (
+        str === ''
+        || /^\s|\s$/.test(str)
+        || YAML_UNSAFE_PLAIN_CHAR_RE.test(str)
+        || YAML_CONTROL_ESCAPE_RE.test(str)
+        || YAML_LITERAL_WORD_RE.test(str)
+        || /^(?:-\s|-|\?\s|\?)/.test(str)
+    ) {
+        return quoteYamlDoubleString(str);
+    }
+    return str;
+}
+
+function isPlainYamlObject(val) {
+    return val !== null && typeof val === 'object' && !Array.isArray(val);
+}
+
+function stringifyYamlObjectLines(obj, indentLevel) {
+    const pad = '  '.repeat(indentLevel);
+    const lines = [];
+    for (const [rawKey, val] of Object.entries(obj ?? {})) {
+        if (val === undefined) continue;
+        const keyStr = formatYamlKey(rawKey);
+        if (Array.isArray(val)) {
+            if (val.length === 0) {
+                lines.push(`${pad}${keyStr}: []`);
+            } else {
+                lines.push(`${pad}${keyStr}:`);
+                lines.push(...stringifyYamlArrayLines(val, indentLevel + 1));
+            }
+        } else if (isPlainYamlObject(val)) {
+            const definedEntries = Object.entries(val).filter(([, v]) => v !== undefined);
+            if (definedEntries.length === 0) {
+                lines.push(`${pad}${keyStr}: {}`);
+            } else {
+                lines.push(`${pad}${keyStr}:`);
+                lines.push(...stringifyYamlObjectLines(val, indentLevel + 1));
+            }
+        } else {
+            lines.push(`${pad}${keyStr}: ${formatYamlScalar(val)}`);
+        }
+    }
+    return lines;
+}
+
+function stringifyYamlArrayLines(arr, indentLevel) {
+    const pad = '  '.repeat(indentLevel);
+    const lines = [];
+    for (const item of arr) {
+        if (Array.isArray(item)) {
+            if (item.length === 0) {
+                lines.push(`${pad}- []`);
+            } else {
+                lines.push(`${pad}-`);
+                lines.push(...stringifyYamlArrayLines(item, indentLevel + 1));
+            }
+        } else if (isPlainYamlObject(item)) {
+            const definedEntries = Object.entries(item).filter(([, v]) => v !== undefined);
+            if (definedEntries.length === 0) {
+                lines.push(`${pad}- {}`);
+            } else {
+                const firstEntry = definedEntries[0];
+                const restObj = Object.fromEntries(definedEntries.slice(1));
+                const firstKey = formatYamlKey(firstEntry[0]);
+                const firstVal = firstEntry[1];
+                if (Array.isArray(firstVal)) {
+                    if (firstVal.length === 0) {
+                        lines.push(`${pad}- ${firstKey}: []`);
+                    } else {
+                        lines.push(`${pad}- ${firstKey}:`);
+                        lines.push(...stringifyYamlArrayLines(firstVal, indentLevel + 2));
+                    }
+                } else if (isPlainYamlObject(firstVal)) {
+                    const subEntries = Object.entries(firstVal).filter(([, v]) => v !== undefined);
+                    if (subEntries.length === 0) {
+                        lines.push(`${pad}- ${firstKey}: {}`);
+                    } else {
+                        lines.push(`${pad}- ${firstKey}:`);
+                        lines.push(...stringifyYamlObjectLines(firstVal, indentLevel + 2));
+                    }
+                } else {
+                    lines.push(`${pad}- ${firstKey}: ${formatYamlScalar(firstVal)}`);
+                }
+                if (Object.keys(restObj).length > 0) {
+                    lines.push(...stringifyYamlObjectLines(restObj, indentLevel + 1));
+                }
+            }
+        } else {
+            lines.push(`${pad}- ${formatYamlScalar(item)}`);
+        }
+    }
+    return lines;
+}
+
+/**
+ * Deterministic, 0-dependency YAML serializer supporting objects, arrays, and nested structures.
+ */
+export function fallbackStringifyYaml(obj) {
+    if (!isPlainYamlObject(obj)) return '{}';
+    const lines = stringifyYamlObjectLines(obj, 0);
+    if (lines.length === 0) return '{}';
+    return lines.join('\n');
 }
 
 const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
@@ -640,63 +1259,8 @@ function parseBoldHeadingCandidate(line) {
     return candidate;
 }
 
-/**
- * Parses a single Obsidian `.md` file into a canonical page record, contextualized
- * sections, and outgoing `[[wikilink]]` edges.
- */
-export function parseMarkdownNote({
-    relPath,
-    content,
-    maxSectionTokens = 320,
-    candidateHostDirs = [],
-}) {
-    const cleanRelPath = String(relPath ?? 'note.md').replace(/\\/g, '/').replace(/^\/+/, '');
-    const fileStem = path.basename(cleanRelPath, path.extname(cleanRelPath));
-    const { frontmatter, body } = splitFrontmatter(content, candidateHostDirs);
-
-    const bodyWithoutFences = maskFencedCodeBlocks(body);
-    const h1Match = bodyWithoutFences.match(/^#\s+(.+?)\s*$/m);
-    const title = String(frontmatter.title ?? h1Match?.[1] ?? fileStem).trim() || fileStem;
-    const pageId = frontmatter.id ? slugifyId(frontmatter.id) : slugifyId(cleanRelPath);
-    const entityType = String(frontmatter.type ?? 'note').trim().toLowerCase() || 'note';
-
-    const rawAliases = [
-        ...toStringList(frontmatter.aliases),
-        ...toStringList(frontmatter.alias),
-    ].map(unwrapWikilinkText);
-    if (slugifyId(fileStem) !== slugifyId(title)) {
-        rawAliases.push(fileStem);
-    }
-    const aliases = dedupeStrings(rawAliases).filter(a => a.toLowerCase() !== title.toLowerCase());
-
-    const tags = dedupeStrings([
-        ...toStringList(frontmatter.tags),
-        ...toStringList(frontmatter.tag),
-    ].map(t => t.replace(/^#+/, '').trim()));
-
-    const knownBy = dedupeStrings([
-        ...toStringList(frontmatter.known_by),
-        ...toStringList(frontmatter.knownBy),
-        ...toStringList(frontmatter.witnesses),
-    ].map(unwrapWikilinkTarget)).filter(k => k.toLowerCase() !== 'public');
-
-    const rawVis = String(frontmatter.visibility ?? '').trim().toLowerCase();
-    const isSecretFlag = frontmatter.secret === true || rawVis === 'secret' || rawVis === 'private';
-    const visibility = isSecretFlag || (knownBy.length > 0 && rawVis !== 'public') ? 'secret' : 'public';
-
-    const ragFlag = parseOptionalBooleanFlag(frontmatter.rag);
-    const enabledFlag = parseOptionalBooleanFlag(frontmatter.enabled);
-    const draftFlag = parseOptionalBooleanFlag(frontmatter.draft);
-    const ragEnabled = !(ragFlag === false || enabledFlag === false || draftFlag === true);
-
-    const constantFlag =
-        parseOptionalBooleanFlag(frontmatter.constant) ??
-        parseOptionalBooleanFlag(frontmatter.always) ??
-        parseOptionalBooleanFlag(frontmatter.pinned);
-    const constant = Boolean(constantFlag === true);
-
-    // Parse hierarchical headings (# .. ####) outside fenced code blocks.
-    const lines = body.split('\n');
+function splitBodyIntoSections(body, title) {
+    const lines = String(body ?? '').split('\n');
     const rawSections = [];
     const headingStack = [];
     let currentBuf = [];
@@ -796,6 +1360,417 @@ export function parseMarkdownNote({
         currentBuf.push(line);
     }
     flushSection();
+    return rawSections;
+}
+
+const CANONICAL_FRONTMATTER_KEYS = new Set([
+    'id', 'title', 'type', 'visibility', 'secret',
+    'known_by', 'knownby', 'witnesses',
+    'aliases', 'alias', 'tags', 'tag',
+    'summary', 'rag', 'enabled', 'draft',
+    'constant', 'always', 'pinned',
+]);
+
+const PURE_WIKILINK_RE = /^\[\[([^\]]+)\]\]$/;
+
+function extractPureWikilinkTargets(value) {
+    if (typeof value === 'string') {
+        const m = value.trim().match(PURE_WIKILINK_RE);
+        if (!m) return null;
+        const inner = m[1].trim();
+        return inner ? [inner] : null;
+    }
+    if (Array.isArray(value) && value.length > 0) {
+        const targets = [];
+        for (const item of value) {
+            if (typeof item !== 'string') return null;
+            const m = item.trim().match(PURE_WIKILINK_RE);
+            if (!m) return null;
+            const inner = m[1].trim();
+            if (!inner) return null;
+            targets.push(inner);
+        }
+        return targets;
+    }
+    return null;
+}
+
+function isLikelyMarkdownHorizontalRuleBlock(innerText) {
+    const lines = String(innerText ?? '').split('\n');
+    const firstNonEmptyIdx = lines.findIndex(l => l.trim() !== '');
+    if (firstNonEmptyIdx === -1) return false;
+    const firstNonEmpty = lines[firstNonEmptyIdx].trim();
+    if (/^#{1,6}\s+/.test(firstNonEmpty)) return true;
+    if (firstNonEmptyIdx > 0 && !looksLikeYamlBlock(innerText)) return true;
+    return false;
+}
+
+function looksLikeUnclosedFrontmatter(afterOpen) {
+    const lines = String(afterOpen ?? '').split('\n');
+    for (const rawLine of lines) {
+        const line = stripYamlComment(rawLine).trim();
+        if (!line) continue;
+        if (/^(?:[A-Za-z0-9_.-]+|"[^"\n]+"|'[^'\n]+')\s*:/.test(line)) {
+            return true;
+        }
+        if (/^["']/.test(line)) {
+            return true;
+        }
+        if (line.startsWith('[') || line.startsWith('{')) {
+            return true;
+        }
+    }
+    try {
+        fallbackParseYamlStrict(afterOpen);
+    } catch (err) {
+        if (/Unclosed|Unterminated/i.test(err?.message ?? '')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Inspects a Markdown note losslessly without throwing on malformed YAML.
+ * Separates canonical properties, frontmatter `[[wikilink]]` relations, `extraProperties`,
+ * and retriever section/token telemetry.
+ */
+export function inspectMarkdownNote({
+    relPath = 'note.md',
+    content = '',
+    maxSectionTokens = 320,
+    candidateHostDirs = [],
+} = {}) {
+    const cleanRelPath = String(relPath ?? 'note.md').replace(/\\/g, '/').replace(/^\/+/, '');
+    const fileStem = path.basename(cleanRelPath, path.extname(cleanRelPath));
+    const normalized = String(content ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+
+    let hasFrontmatter = false;
+    let yamlValid = true;
+    let yamlError = null;
+    let frontmatterText = '';
+    let frontmatter = {};
+    let body = normalized;
+
+    const emptyFmMatch = normalized.match(/^---\n---(?:\n|$)/);
+    const fmMatch = emptyFmMatch ? null : normalized.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+
+    if (emptyFmMatch) {
+        hasFrontmatter = true;
+        frontmatterText = '';
+        body = normalized.slice(emptyFmMatch[0].length);
+    } else if (fmMatch && !isLikelyMarkdownHorizontalRuleBlock(fmMatch[1])) {
+        hasFrontmatter = true;
+        frontmatterText = fmMatch[1];
+        body = normalized.slice(fmMatch[0].length);
+        if (frontmatterText.trim()) {
+            try {
+                const parsedFm = resolveYamlEngine(candidateHostDirs).parse(frontmatterText);
+                if (parsedFm !== null && typeof parsedFm === 'object' && !Array.isArray(parsedFm)) {
+                    frontmatter = parsedFm;
+                } else {
+                    yamlValid = false;
+                    yamlError = 'YAML frontmatter must be a key-value mapping object.';
+                }
+            } catch (err) {
+                yamlValid = false;
+                yamlError = err?.message || 'Invalid YAML frontmatter.';
+            }
+        }
+    } else if (!fmMatch && normalized.startsWith('---\n')) {
+        const afterOpen = normalized.slice(4);
+        if (looksLikeUnclosedFrontmatter(afterOpen)) {
+            hasFrontmatter = true;
+            yamlValid = false;
+            yamlError = 'Unclosed YAML frontmatter (missing closing ---).';
+            frontmatterText = afterOpen;
+            body = '';
+        }
+    }
+
+    const rawId = frontmatter.id != null ? String(frontmatter.id) : '';
+    const rawTitle = frontmatter.title != null ? String(frontmatter.title) : '';
+    const type = String(frontmatter.type ?? 'note').trim().toLowerCase() || 'note';
+
+    const knownBy = dedupeStrings([
+        ...toStringList(frontmatter.known_by),
+        ...toStringList(frontmatter.knownBy),
+        ...toStringList(frontmatter.witnesses),
+    ].map(unwrapWikilinkTarget)).filter(k => k.toLowerCase() !== 'public');
+
+    const rawVis = String(frontmatter.visibility ?? '').trim().toLowerCase();
+    const isSecretFlag = frontmatter.secret === true || rawVis === 'secret' || rawVis === 'private';
+    const visibility = isSecretFlag || (knownBy.length > 0 && rawVis !== 'public') ? 'secret' : 'public';
+
+    const aliases = dedupeStrings([
+        ...toStringList(frontmatter.aliases),
+        ...toStringList(frontmatter.alias),
+    ].map(unwrapWikilinkText));
+
+    const tags = dedupeStrings([
+        ...toStringList(frontmatter.tags),
+        ...toStringList(frontmatter.tag),
+    ].map(t => t.replace(/^#+/, '').trim()));
+
+    const summary = frontmatter.summary != null ? String(frontmatter.summary) : '';
+
+    const ragFlag = parseOptionalBooleanFlag(frontmatter.rag);
+    const enabledFlag = parseOptionalBooleanFlag(frontmatter.enabled);
+    const draftFlag = parseOptionalBooleanFlag(frontmatter.draft);
+    const rag = !(ragFlag === false || enabledFlag === false || draftFlag === true);
+
+    const constantFlag =
+        parseOptionalBooleanFlag(frontmatter.constant) ??
+        parseOptionalBooleanFlag(frontmatter.always) ??
+        parseOptionalBooleanFlag(frontmatter.pinned);
+    const constant = Boolean(constantFlag === true);
+
+    const relations = [];
+    const extraProperties = {};
+    for (const [key, val] of Object.entries(frontmatter)) {
+        if (CANONICAL_FRONTMATTER_KEYS.has(key.toLowerCase())) continue;
+        const pureTargets = extractPureWikilinkTargets(val);
+        if (pureTargets) {
+            for (const target of pureTargets) {
+                relations.push({ predicate: key, target });
+            }
+        } else {
+            setSafeProperty(extraProperties, key, val);
+        }
+    }
+    const extraKeys = Object.keys(extraProperties);
+
+    let sections = [];
+    let totalTokens = 0;
+    if (body.trim() !== '') {
+        const bodyWithoutFences = maskFencedCodeBlocks(body);
+        const h1Match = bodyWithoutFences.match(/^#\s+(.+?)\s*$/m);
+        const effectiveTitle = String(rawTitle || h1Match?.[1] || fileStem).trim() || fileStem;
+        const rawSections = splitBodyIntoSections(body, effectiveTitle);
+        for (const sec of rawSections) {
+            const subBodies = splitOversizedSectionBody(sec.body, maxSectionTokens);
+            const isOversizedSplit = subBodies.length > 1;
+            subBodies.forEach((subBody, idx) => {
+                const headingPath = isOversizedSplit
+                    ? `${sec.headingPath} (Part ${idx + 1})`
+                    : sec.headingPath;
+                const tokenEstimate = estimateTokens(subBody);
+                sections.push({
+                    headingPath,
+                    tokenEstimate,
+                    isOversizedSplit,
+                });
+                totalTokens += tokenEstimate;
+            });
+        }
+    }
+
+    return {
+        hasFrontmatter,
+        yamlValid,
+        yamlError,
+        frontmatterText,
+        properties: {
+            id: rawId,
+            title: rawTitle,
+            type,
+            visibility,
+            knownBy,
+            aliases,
+            tags,
+            summary,
+            rag,
+            constant,
+            relations,
+            extraProperties,
+            extraKeys,
+        },
+        body,
+        sections,
+        totalTokens,
+    };
+}
+
+/**
+ * Composes a Markdown note from structured properties + body while preserving `id` and
+ * unknown `extraProperties` losslessly and omitting boilerplate YAML on plain notes.
+ */
+export function composeMarkdownNote({
+    existingRawContent = '',
+    properties = {},
+    body = '',
+    candidateHostDirs = [],
+} = {}) {
+    const existing = inspectMarkdownNote({
+        content: existingRawContent,
+        candidateHostDirs,
+    });
+    const normalizedBody = String(body ?? '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+
+    const props = (properties && typeof properties === 'object' && !Array.isArray(properties)) ? properties : {};
+    const effectiveId = props.id !== undefined ? String(props.id ?? '').trim() : String(existing.properties.id ?? '').trim();
+    const title = String(props.title ?? '').trim();
+    const rawType = String(props.type ?? '').trim().toLowerCase();
+    const type = rawType || 'note';
+    const rawVis = String(props.visibility ?? '').trim().toLowerCase();
+    const visibility = rawVis === 'secret' ? 'secret' : 'public';
+    const knownBy = dedupeStrings(toStringList(props.knownBy).map(unwrapWikilinkTarget))
+        .filter(k => k.toLowerCase() !== 'public');
+    const aliases = dedupeStrings(toStringList(props.aliases));
+    const tags = dedupeStrings(toStringList(props.tags).map(t => t.replace(/^#+/, '').trim()));
+    const summary = String(props.summary ?? '').trim();
+    const rag = props.rag !== false;
+    const constant = props.constant === true;
+
+    const rawRelations = Array.isArray(props.relations) ? props.relations : [];
+    const groupedRelations = new Map();
+    for (const rel of rawRelations) {
+        if (!rel || typeof rel !== 'object') continue;
+        const pred = String(rel.predicate ?? '').trim();
+        if (!pred || CANONICAL_FRONTMATTER_KEYS.has(pred.toLowerCase())) continue;
+        let cleanTarget = String(rel.target ?? '').trim();
+        while (cleanTarget.startsWith('[[')) cleanTarget = cleanTarget.slice(2);
+        while (cleanTarget.endsWith(']]')) cleanTarget = cleanTarget.slice(0, -2);
+        cleanTarget = cleanTarget.trim();
+        if (!cleanTarget) continue;
+        const wrapped = `[[${cleanTarget}]]`;
+        if (!groupedRelations.has(pred)) groupedRelations.set(pred, []);
+        const list = groupedRelations.get(pred);
+        if (!list.includes(wrapped)) list.push(wrapped);
+    }
+
+    const effectiveExtra = isPlainYamlObject(props.extraProperties)
+        ? props.extraProperties
+        : existing.properties.extraProperties;
+
+    const hasNoExtraProps = Object.entries(effectiveExtra ?? {}).every(([k, v]) => (
+        v === undefined || CANONICAL_FRONTMATTER_KEYS.has(k.toLowerCase()) || groupedRelations.has(k)
+    ));
+
+    const isDefaultOnly =
+        !effectiveId
+        && !title
+        && (!rawType || type === 'note')
+        && (!rawVis || visibility === 'public')
+        && knownBy.length === 0
+        && aliases.length === 0
+        && tags.length === 0
+        && groupedRelations.size === 0
+        && !summary
+        && rag === true
+        && constant === false
+        && hasNoExtraProps;
+
+    if (existing.hasFrontmatter === false && isDefaultOnly) {
+        return {
+            content: normalizedBody,
+            parsed: inspectMarkdownNote({ content: normalizedBody, candidateHostDirs }),
+        };
+    }
+
+    const fmObj = {};
+    if (effectiveId) fmObj.id = effectiveId;
+    if (title) fmObj.title = title;
+    if (type && type !== 'note') fmObj.type = type;
+    if (visibility === 'secret' || knownBy.length > 0) fmObj.visibility = visibility;
+    if (knownBy.length > 0) fmObj.known_by = knownBy;
+    if (aliases.length > 0) fmObj.aliases = aliases;
+    if (tags.length > 0) fmObj.tags = tags;
+
+    for (const [pred, targets] of groupedRelations.entries()) {
+        setSafeProperty(fmObj, pred, targets.length === 1 ? targets[0] : targets);
+    }
+
+    if (summary) fmObj.summary = summary;
+    if (rag === false) fmObj.rag = false;
+    if (constant === true) fmObj.constant = true;
+
+    for (const [k, v] of Object.entries(effectiveExtra ?? {})) {
+        if (v === undefined) continue;
+        if (CANONICAL_FRONTMATTER_KEYS.has(k.toLowerCase())) continue;
+        if (Object.prototype.hasOwnProperty.call(fmObj, k)) continue;
+        setSafeProperty(fmObj, k, v);
+    }
+
+    if (Object.keys(fmObj).length === 0) {
+        return {
+            content: normalizedBody,
+            parsed: inspectMarkdownNote({ content: normalizedBody, candidateHostDirs }),
+        };
+    }
+
+    const yamlBody = resolveYamlEngine(candidateHostDirs).stringify(fmObj).trimEnd();
+    let content;
+    if (!normalizedBody) {
+        content = `---\n${yamlBody}\n---\n`;
+    } else if (normalizedBody.startsWith('\n')) {
+        content = `---\n${yamlBody}\n---\n${normalizedBody}`;
+    } else {
+        content = `---\n${yamlBody}\n---\n\n${normalizedBody}`;
+    }
+
+    return {
+        content,
+        parsed: inspectMarkdownNote({ content, candidateHostDirs }),
+    };
+}
+
+/**
+ * Parses a single Obsidian `.md` file into a canonical page record, contextualized
+ * sections, and outgoing `[[wikilink]]` edges.
+ */
+export function parseMarkdownNote({
+    relPath,
+    content,
+    maxSectionTokens = 320,
+    candidateHostDirs = [],
+}) {
+    const cleanRelPath = String(relPath ?? 'note.md').replace(/\\/g, '/').replace(/^\/+/, '');
+    const fileStem = path.basename(cleanRelPath, path.extname(cleanRelPath));
+    const { frontmatter, body } = splitFrontmatter(content, candidateHostDirs);
+
+    const bodyWithoutFences = maskFencedCodeBlocks(body);
+    const h1Match = bodyWithoutFences.match(/^#\s+(.+?)\s*$/m);
+    const title = String(frontmatter.title ?? h1Match?.[1] ?? fileStem).trim() || fileStem;
+    const pageId = frontmatter.id ? slugifyId(frontmatter.id) : slugifyId(cleanRelPath);
+    const entityType = String(frontmatter.type ?? 'note').trim().toLowerCase() || 'note';
+
+    const rawAliases = [
+        ...toStringList(frontmatter.aliases),
+        ...toStringList(frontmatter.alias),
+    ].map(unwrapWikilinkText);
+    if (slugifyId(fileStem) !== slugifyId(title)) {
+        rawAliases.push(fileStem);
+    }
+    const aliases = dedupeStrings(rawAliases).filter(a => a.toLowerCase() !== title.toLowerCase());
+
+    const tags = dedupeStrings([
+        ...toStringList(frontmatter.tags),
+        ...toStringList(frontmatter.tag),
+    ].map(t => t.replace(/^#+/, '').trim()));
+
+    const knownBy = dedupeStrings([
+        ...toStringList(frontmatter.known_by),
+        ...toStringList(frontmatter.knownBy),
+        ...toStringList(frontmatter.witnesses),
+    ].map(unwrapWikilinkTarget)).filter(k => k.toLowerCase() !== 'public');
+
+    const rawVis = String(frontmatter.visibility ?? '').trim().toLowerCase();
+    const isSecretFlag = frontmatter.secret === true || rawVis === 'secret' || rawVis === 'private';
+    const visibility = isSecretFlag || (knownBy.length > 0 && rawVis !== 'public') ? 'secret' : 'public';
+
+    const ragFlag = parseOptionalBooleanFlag(frontmatter.rag);
+    const enabledFlag = parseOptionalBooleanFlag(frontmatter.enabled);
+    const draftFlag = parseOptionalBooleanFlag(frontmatter.draft);
+    const ragEnabled = !(ragFlag === false || enabledFlag === false || draftFlag === true);
+
+    const constantFlag =
+        parseOptionalBooleanFlag(frontmatter.constant) ??
+        parseOptionalBooleanFlag(frontmatter.always) ??
+        parseOptionalBooleanFlag(frontmatter.pinned);
+    const constant = Boolean(constantFlag === true);
+
+    const rawSections = splitBodyIntoSections(body, title);
 
     // Derive leadSummary from YAML `summary` or the first prose paragraph.
     let leadSummary = typeof frontmatter.summary === 'string' ? frontmatter.summary.trim() : '';

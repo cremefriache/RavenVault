@@ -1,5 +1,5 @@
 /* ==========================================================================
-   RavenVault — Obsidian Archival / Native-ST Workbench Design System
+   RavenVault — Archival / Native-ST Workbench Design System (v2.2)
    Single Shared SmartTheme Token Root & Two-Box Depth Ceiling Contract
    ========================================================================== */
 
@@ -8,9 +8,10 @@
 .st-vault-rag-setup-modal,
 #st_vault_rag_wand_container {
     /* Host-inherited base values */
-    --rv-base: var(--SmartThemeBlurTintColor, rgb(23, 23, 23));
+    --rv-base-fallback: rgb(23, 23, 23);
+    --rv-base: var(--SmartThemeBlurTintColor, var(--rv-base-fallback));
     --rv-ink: var(--SmartThemeBodyColor, rgb(228, 228, 231));
-    --rv-muted: var(--SmartThemeEmColor, color-mix(in srgb, var(--rv-ink) 72%, transparent));
+    --rv-muted: color-mix(in srgb, var(--rv-ink) 42%, var(--SmartThemeEmColor, color-mix(in srgb, var(--rv-ink) 74%, transparent)) 58%);
     --rv-accent: var(--SmartThemeQuoteColor, #d97706);
     --rv-link: var(--SmartThemeUnderlineColor, var(--rv-accent));
     --rv-shadow: var(--SmartThemeShadowColor, rgb(0, 0, 0));
@@ -27,30 +28,31 @@
     --rv-accent-border: color-mix(in srgb, var(--rv-accent) 55%, var(--SmartThemeBorderColor, currentColor));
 
     /* Borders & Hairline Dividers */
-    --rv-line: color-mix(in srgb, var(--rv-ink) 20%, var(--SmartThemeBorderColor, transparent));
-    --rv-line-subtle: color-mix(in srgb, var(--rv-ink) 11%, var(--SmartThemeBorderColor, transparent));
+    --rv-line: color-mix(in srgb, var(--rv-ink) 22%, var(--SmartThemeBorderColor, transparent));
+    --rv-line-subtle: color-mix(in srgb, var(--rv-ink) 12%, var(--SmartThemeBorderColor, transparent));
 
-    /* Semantic Tones */
-    --rv-tone-accent: color-mix(in srgb, var(--rv-ink) 22%, var(--rv-accent) 78%);
-    --rv-tone-accent-bg: color-mix(in srgb, var(--rv-accent) 16%, var(--rv-base));
+    /* Semantic Tones (balanced with --rv-ink for measured >= 4.5:1 WCAG AA contrast on dark & light SmartThemes) */
+    --rv-tone-accent: color-mix(in srgb, var(--rv-ink) 50%, var(--rv-accent) 50%);
+    --rv-tone-accent-bg: color-mix(in srgb, var(--rv-accent) 12%, var(--rv-base));
     --rv-tone-accent-border: color-mix(in srgb, var(--rv-accent) 55%, var(--SmartThemeBorderColor, currentColor));
-    --rv-tone-ready: color-mix(in srgb, var(--rv-ink) 40%, #16a34a 60%);
-    --rv-tone-ready-bg: color-mix(in srgb, #16a34a 18%, var(--rv-base));
+    --rv-tone-ready: color-mix(in srgb, var(--rv-ink) 45%, #16a34a 55%);
+    --rv-tone-ready-bg: color-mix(in srgb, #16a34a 14%, var(--rv-base));
     --rv-tone-ready-border: color-mix(in srgb, #16a34a 55%, var(--SmartThemeBorderColor, currentColor));
-    --rv-tone-warn: color-mix(in srgb, var(--rv-ink) 30%, var(--rv-accent) 70%);
-    --rv-tone-warn-bg: color-mix(in srgb, var(--rv-accent) 14%, var(--rv-base));
+    --rv-tone-warn: color-mix(in srgb, var(--rv-ink) 50%, var(--rv-accent) 50%);
+    --rv-tone-warn-bg: color-mix(in srgb, var(--rv-accent) 11%, var(--rv-base));
     --rv-tone-warn-border: color-mix(in srgb, var(--rv-accent) 55%, var(--SmartThemeBorderColor, currentColor));
-    --rv-tone-danger: color-mix(in srgb, var(--rv-ink) 25%, #dc2626 75%);
-    --rv-tone-danger-bg: color-mix(in srgb, #dc2626 15%, var(--rv-base));
-    --rv-tone-danger-hover: color-mix(in srgb, #dc2626 25%, var(--rv-base));
+    --rv-tone-danger: color-mix(in srgb, var(--rv-ink) 48%, #dc2626 52%);
+    --rv-tone-danger-bg: color-mix(in srgb, #dc2626 12%, var(--rv-base));
+    --rv-tone-danger-hover: color-mix(in srgb, #dc2626 22%, var(--rv-base));
     --rv-tone-danger-border: color-mix(in srgb, #dc2626 55%, var(--SmartThemeBorderColor, currentColor));
 
     /* Recessed Disabled Tokens */
     --rv-disabled-bg: color-mix(in srgb, var(--rv-base) 96%, var(--rv-ink) 4%);
-    --rv-disabled-ink: color-mix(in srgb, var(--rv-ink) 48%, transparent);
-    --rv-disabled-border: color-mix(in srgb, var(--rv-ink) 18%, transparent);
+    --rv-disabled-ink: color-mix(in srgb, var(--rv-ink) 52%, transparent);
+    --rv-disabled-border: color-mix(in srgb, var(--rv-ink) 20%, transparent);
 
     /* Spacing Scale (gap-first) */
+    --rv-space-2xs: 2px;
     --rv-space-1: 4px;
     --rv-space-2: 8px;
     --rv-space-3: 12px;
@@ -78,6 +80,14 @@
     --rv-control-touch: 44px;
 }
 
+/* Progressive glassmorphism contrast stabilizer: preserves SmartTheme RGB hue
+   while preventing low-alpha --SmartThemeBlurTintColor backdrops from washing out text */
+@supports (color: color(from black srgb r g b)) {
+    :is(.st-vault-rag-settings, .st-vault-rag-modal, .st-vault-rag-setup-modal, #st_vault_rag_wand_container) {
+        --rv-base: color(from var(--SmartThemeBlurTintColor, var(--rv-base-fallback)) srgb r g b / 0.96);
+    }
+}
+
 /* ==========================================================================
    Hidden Semantics (only permitted !important rules)
    ========================================================================== */
@@ -91,7 +101,11 @@
 .st-vault-rag-subpanel[hidden],
 .st-vault-rag-modal-preview-box[hidden],
 .st-vault-rag-confirm-bar[hidden],
-.st-vault-rag-confirm-actions [hidden] {
+.st-vault-rag-confirm-actions [hidden],
+.st-vault-rag-reader-pane[hidden],
+.st-vault-rag-edit-pane[hidden],
+.st-vault-rag-autocomplete-listbox[hidden],
+.st-vault-rag-kv-warning[hidden] {
     display: none !important;
 }
 
@@ -105,6 +119,12 @@
     color: var(--rv-ink);
 }
 
+.st-vault-rag-modal,
+.st-vault-rag-setup-modal {
+    background: var(--rv-bg-shell);
+    border-radius: var(--rv-radius-sm);
+}
+
 .st-vault-rag-drawer-body {
     display: flex;
     flex-direction: column;
@@ -115,12 +135,16 @@
     container-type: inline-size;
 }
 
-.st-vault-rag-settings .gap5px,
+:is(.st-vault-rag-settings, .st-vault-rag-modal, .st-vault-rag-setup-modal) .gap5px,
 #st_vault_rag_connected_view {
     display: flex;
     flex-direction: column;
     gap: var(--rv-space-2);
     min-width: 0;
+}
+
+:is(.st-vault-rag-settings, .st-vault-rag-modal, .st-vault-rag-setup-modal) .flex-container.gap5px:not(.flexFlowColumn) {
+    flex-direction: row;
 }
 
 /* Focus rings */
@@ -131,13 +155,43 @@
 }
 
 /* ==========================================================================
-   Buttons, Variants, Sizes & Recessed Disabled State
+   Normalized Form Inputs, Selects, Buttons, Variants, Sizes & Disabled State
    ========================================================================== */
+
+:is(.st-vault-rag-settings, .st-vault-rag-modal, .st-vault-rag-setup-modal) .text_pole {
+    margin: 0;
+    box-sizing: border-box;
+    color: var(--rv-ink);
+    border-radius: var(--rv-radius-sm);
+}
+
+:is(.st-vault-rag-settings, .st-vault-rag-modal, .st-vault-rag-setup-modal)
+    :is(input.text_pole:not([type="checkbox"]), select.text_pole) {
+    min-height: var(--rv-control-sm);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    font-size: var(--rv-text-md);
+    background: var(--rv-control-bg);
+    border: 1px solid var(--rv-line);
+}
+
+:is(.st-vault-rag-settings, .st-vault-rag-modal, .st-vault-rag-setup-modal)
+    select.text_pole[data-size="xs"] {
+    min-height: var(--rv-control-xs);
+    padding: var(--rv-space-2xs) var(--rv-space-1);
+    font-size: var(--rv-text-xs);
+}
+
+:is(.st-vault-rag-settings, .st-vault-rag-modal, .st-vault-rag-setup-modal) textarea.text_pole:not([readonly]) {
+    padding: var(--rv-space-2);
+    background: var(--rv-control-bg);
+    border: 1px solid var(--rv-line);
+}
 
 .st-vault-rag-settings .menu_button,
 .st-vault-rag-setup-modal .menu_button,
 .st-vault-rag-modal .menu_button {
     width: auto;
+    margin: 0;
     filter: none;
     white-space: nowrap;
     display: inline-flex;
@@ -332,6 +386,31 @@
     width: 100%;
 }
 
+.st-vault-rag-external-path-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border: none;
+    border-left: 2px solid var(--rv-tone-accent-border);
+    border-radius: 0 var(--rv-radius-xs) var(--rv-radius-xs) 0;
+    background: var(--rv-bg-well);
+    min-width: 0;
+}
+
+.st-vault-rag-external-path-text {
+    flex: 1 1 160px;
+    min-width: 0;
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    color: var(--rv-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .st-vault-rag-label-with-badge {
     display: inline-flex;
     flex-wrap: wrap;
@@ -417,7 +496,7 @@
     min-width: 0;
 }
 
-/* Disclosures */
+/* Disclosures (Unified Font Awesome Caret System) */
 .st-vault-rag-details {
     border: 1px solid var(--rv-line);
     border-radius: var(--rv-radius-md);
@@ -428,21 +507,39 @@
 
 .st-vault-rag-details-summary {
     cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
     font-weight: 600;
     font-size: var(--rv-text-md);
     padding: var(--rv-space-1) var(--rv-space-2);
     user-select: none;
-    list-style-position: inside;
+    list-style: none;
     border-radius: var(--rv-radius-sm);
     color: var(--rv-ink);
+    min-width: 0;
+}
+
+.st-vault-rag-details-summary::-webkit-details-marker {
+    display: none;
 }
 
 .st-vault-rag-details-summary:hover {
     background: var(--rv-control-bg);
 }
 
+.st-vault-rag-details-caret {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    flex: 0 0 auto;
+    transition: transform 0.15s ease;
+}
+
+.st-vault-rag-details[open] > .st-vault-rag-details-summary .st-vault-rag-details-caret {
+    transform: rotate(90deg);
+}
+
 .st-vault-rag-details[open] > .st-vault-rag-details-summary {
-    margin-bottom: var(--rv-space-2);
     border-bottom: 1px solid var(--rv-line-subtle);
     border-radius: var(--rv-radius-sm) var(--rv-radius-sm) 0 0;
 }
@@ -451,6 +548,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--rv-space-3);
+    padding-top: var(--rv-space-2);
     padding-bottom: var(--rv-space-1);
     min-width: 0;
 }
@@ -490,6 +588,8 @@
 .st-vault-rag-inline-caret {
     font-size: var(--rv-text-xs);
     color: var(--rv-muted);
+    flex: 0 0 auto;
+    transition: transform 0.15s ease;
 }
 
 .st-vault-rag-inline-details[open] > .st-vault-rag-inline-summary .st-vault-rag-inline-caret {
@@ -604,6 +704,7 @@
 
 /* Conditional Subpanels & KV Warning (recessed well + left accent bar only) */
 .st-vault-rag-kv-warning {
+    display: block;
     color: var(--rv-tone-warn);
     font-size: var(--rv-text-sm);
     line-height: 1.35;
@@ -644,6 +745,7 @@
 }
 
 .st-vault-rag-preview[readonly] {
+    padding: var(--rv-space-2);
     background: var(--rv-bg-well);
     border: 1px solid var(--rv-line-subtle);
     color: var(--rv-ink);
@@ -655,7 +757,7 @@
    ========================================================================== */
 
 .popup:has(.st-vault-rag-modal) {
-    width: min(920px, 92dvw);
+    width: min(1040px, 94dvw);
 }
 
 .st-vault-rag-modal {
@@ -678,14 +780,42 @@
     min-width: 0;
 }
 
+.st-vault-rag-modal-topbar {
+    justify-content: space-between;
+}
+
+.st-vault-rag-modal-topbar-primary {
+    display: flex;
+    flex: 2 1 260px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.st-vault-rag-modal-topbar-manage {
+    display: flex;
+    flex: 1 1 280px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--rv-space-2);
+    padding-left: var(--rv-space-2);
+    border-left: 1px solid var(--rv-line-subtle);
+    min-width: 0;
+}
+
+.st-vault-rag-modal-topbar-manage .text_pole {
+    flex: 1 1 120px;
+    min-width: 100px;
+}
+
 .st-vault-rag-modal-enable {
-    margin-right: var(--rv-space-1);
     padding-right: var(--rv-space-2);
     border-right: 1px solid var(--rv-line);
     white-space: nowrap;
 }
 
-#st_vault_rag_modal_delete_vault_btn,
 #st_vault_rag_modal_delete_note_btn {
     margin-left: auto;
 }
@@ -726,7 +856,7 @@
     white-space: nowrap;
     font-weight: 600;
     font-size: var(--rv-text-xs);
-    padding: 2px var(--rv-space-2);
+    padding: var(--rv-space-2xs) var(--rv-space-2);
     border-radius: var(--rv-radius-pill);
     border: 1px solid var(--rv-tone-accent-border);
     background: var(--rv-tone-accent-bg);
@@ -743,6 +873,21 @@
     min-width: 0;
 }
 
+.st-vault-rag-modal-ingest {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.st-vault-rag-modal-ingest-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding-top: var(--rv-space-2);
+    padding-bottom: var(--rv-space-1);
+    min-width: 0;
+}
+
 .st-vault-rag-import-bar {
     display: flex;
     flex-wrap: wrap;
@@ -753,6 +898,13 @@
     border-radius: var(--rv-radius-md);
     background: var(--rv-bg-plane);
     min-width: 0;
+}
+
+.st-vault-rag-modal-ingest .st-vault-rag-import-bar {
+    border: none;
+    background: transparent;
+    padding: 0;
+    border-radius: 0;
 }
 
 .st-vault-rag-import-label {
@@ -771,6 +923,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--rv-space-2);
+    padding-top: var(--rv-space-2);
     padding-bottom: var(--rv-space-1);
     min-width: 0;
     max-width: 100%;
@@ -797,7 +950,7 @@
     max-width: 100%;
 }
 
-/* Inline Confirmation & Unsaved Guard Bar */
+/* Inline Confirmation & Unsaved Guard Strip */
 .st-vault-rag-confirm-bar {
     display: flex;
     flex-wrap: wrap;
@@ -819,6 +972,7 @@
 .st-vault-rag-confirm-message {
     font-weight: 600;
     font-size: var(--rv-text-md);
+    color: var(--rv-ink);
     flex: 1 1 240px;
     min-width: 0;
 }
@@ -828,14 +982,15 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--rv-space-2);
+    min-width: 0;
 }
 
 /* Master-Detail Note Workspace */
 .st-vault-rag-modal-grid {
     display: grid;
-    grid-template-columns: minmax(240px, 1fr) minmax(300px, 1.4fr);
+    grid-template-columns: minmax(270px, 1.05fr) minmax(320px, 1.45fr);
     gap: var(--rv-space-3);
-    min-height: 360px;
+    min-height: 440px;
     min-width: 0;
 }
 
@@ -846,17 +1001,61 @@
     min-width: 0;
 }
 
+.st-vault-rag-browser-search-row {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.st-vault-rag-browser-controls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.st-vault-rag-browser-select {
+    width: 100%;
+    min-width: 0;
+}
+
+.st-vault-rag-browser-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    min-width: 0;
+}
+
+.st-vault-rag-browser-count {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    font-variant-numeric: tabular-nums;
+}
+
 .st-vault-rag-modal-notes-list {
     display: flex;
     flex-direction: column;
+    flex: 1 1 auto;
     gap: var(--rv-space-1);
-    max-height: 340px;
+    max-height: min(56dvh, 540px);
     overflow-y: auto;
     padding: var(--rv-space-1);
     border: 1px solid var(--rv-line);
     border-radius: var(--rv-radius-sm);
     background: var(--rv-bg-well);
     min-width: 0;
+}
+
+/* De-box outer notes well when showing the dashed empty-vault card (prevents plane-inside-well & 3-box nesting) */
+.st-vault-rag-modal-notes-list:has(> .st-vault-rag-empty-card) {
+    border: none;
+    background: transparent;
+    padding: 0;
+    max-height: none;
+    overflow: visible;
 }
 
 .st-vault-rag-empty-card {
@@ -899,12 +1098,17 @@
     min-width: 0;
 }
 
-/* Note List Rows */
+.st-vault-rag-notes-more-btn {
+    width: 100%;
+    white-space: normal;
+}
+
+/* Note List Rows (Compact archival density for 12-15+ visible items) */
 .st-vault-rag-note-row {
     display: flex;
     align-items: center;
-    gap: var(--rv-space-2);
-    padding: var(--rv-space-1) var(--rv-space-2);
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-2xs) var(--rv-space-2);
     border-radius: var(--rv-radius-sm);
     border: 1px solid transparent;
     background: var(--rv-control-bg);
@@ -930,10 +1134,11 @@
     border: none;
     color: inherit;
     cursor: pointer;
-    padding: 2px var(--rv-space-1);
+    padding: var(--rv-space-2xs) var(--rv-space-1);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 0;
+    line-height: 1.25;
 }
 
 .st-vault-rag-note-select:hover .st-vault-rag-note-title {
@@ -952,6 +1157,15 @@
     font-family: var(--rv-font-mono);
     font-size: var(--rv-text-xs);
     color: var(--rv-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.st-vault-rag-note-snippet {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    font-style: italic;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -997,10 +1211,23 @@
     font-variant-numeric: tabular-nums;
 }
 
+.rv-badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border-radius: var(--rv-radius-pill);
+    border: 1px solid var(--rv-line);
+    background: var(--rv-control-bg);
+    color: var(--rv-ink);
+    white-space: nowrap;
+}
+
 .st-vault-rag-note-badge {
     font-size: var(--rv-text-xs);
-    color: var(--rv-tone-warn);
-    padding: 1px var(--rv-space-1);
+    color: var(--rv-ink);
+    padding: var(--rv-space-2xs) var(--rv-space-1);
     border-radius: var(--rv-radius-xs);
     border: 1px solid var(--rv-tone-warn-border);
     background: var(--rv-tone-warn-bg);
@@ -1010,7 +1237,7 @@
 .st-vault-rag-dirty-badge {
     font-size: var(--rv-text-xs);
     font-weight: 700;
-    padding: 3px var(--rv-space-2);
+    padding: var(--rv-space-2xs) var(--rv-space-2);
     border-radius: var(--rv-radius-pill);
     white-space: nowrap;
     border: 1px solid var(--rv-line);
@@ -1021,16 +1248,19 @@
 .st-vault-rag-dirty-badge:is([data-state="saved"], [data-tone="ready"]) {
     border-color: var(--rv-tone-ready-border);
     background: var(--rv-tone-ready-bg);
+    color: var(--rv-ink);
 }
 
 .st-vault-rag-dirty-badge:is([data-state="dirty"], [data-tone="warn"]) {
     border-color: var(--rv-tone-warn-border);
     background: var(--rv-tone-warn-bg);
+    color: var(--rv-ink);
 }
 
 .st-vault-rag-dirty-badge:is([data-state="saving"], [data-tone="accent"]) {
     border-color: var(--rv-tone-accent-border);
     background: var(--rv-tone-accent-bg);
+    color: var(--rv-ink);
 }
 
 .st-vault-rag-dirty-badge[data-tone="danger"],
@@ -1038,6 +1268,7 @@
 .rv-badge[data-tone="danger"] {
     border-color: var(--rv-tone-danger-border);
     background: var(--rv-tone-danger-bg);
+    color: var(--rv-ink);
 }
 
 .rv-badge[data-tone="ready"],
@@ -1069,9 +1300,10 @@
 }
 
 .st-vault-rag-modal-editor {
+    flex: 1 1 auto;
     font-family: var(--rv-font-mono);
     font-size: var(--rv-text-sm);
-    min-height: 280px;
+    min-height: 380px;
     resize: vertical;
     width: 100%;
     box-sizing: border-box;
@@ -1079,8 +1311,489 @@
 }
 
 /* ==========================================================================
-   Magic Wand Menu Row (#st_vault_rag_wand_container)
+   Structured Note Workbench, Human Wiki Reader & Lite Lore IDE (v2.2)
    ========================================================================== */
+
+.st-vault-rag-workbench-pane {
+    position: relative;
+}
+
+.st-vault-rag-mode-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    padding: 0 0 var(--rv-space-1);
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    background: transparent;
+    min-width: 0;
+}
+
+.st-vault-rag-mode-btn {
+    border: 1px solid transparent;
+}
+
+.st-vault-rag-mode-btn[aria-pressed="true"],
+.st-vault-rag-mode-btn.is-active {
+    color: var(--rv-ink);
+    background: var(--rv-selected);
+    border-color: var(--rv-accent-border);
+    font-weight: 600;
+}
+
+.st-vault-rag-reader-pane {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: min(56dvh, 520px);
+    overflow-y: auto;
+    padding: var(--rv-space-3);
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-plane);
+    color: var(--rv-ink);
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-3);
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.st-vault-rag-reader-meta {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    padding-bottom: var(--rv-space-2);
+    border-bottom: 1px solid var(--rv-line-subtle);
+    min-width: 0;
+}
+
+.st-vault-rag-reader-title {
+    margin: 0;
+    font-size: var(--rv-text-lg);
+    font-weight: 700;
+    color: var(--rv-ink);
+    line-height: 1.3;
+    word-break: break-word;
+}
+
+.st-vault-rag-reader-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.st-vault-rag-reader-meta-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-bg-well);
+    color: var(--rv-muted);
+    font-size: var(--rv-text-xs);
+    border: none;
+}
+
+.st-vault-rag-reader-summary {
+    margin: var(--rv-space-1) 0 0;
+    font-size: var(--rv-text-sm);
+    color: var(--rv-muted);
+    line-height: 1.4;
+}
+
+.st-vault-rag-reader-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    font-size: var(--rv-text-md);
+    line-height: 1.55;
+    color: var(--rv-ink);
+    min-width: 0;
+    word-break: break-word;
+}
+
+.st-vault-rag-reader-heading {
+    margin: var(--rv-space-2) 0 0;
+    color: var(--rv-ink);
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+.st-vault-rag-reader-heading:first-child {
+    margin-top: 0;
+}
+
+.st-vault-rag-reader-p {
+    margin: 0;
+}
+
+.st-vault-rag-reader-list {
+    margin: 0;
+    padding-left: var(--rv-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+}
+
+.st-vault-rag-reader-quote {
+    margin: 0;
+    padding: var(--rv-space-1) var(--rv-space-3);
+    border: none;
+    border-left: 2px solid var(--rv-accent-border);
+    background: var(--rv-bg-well);
+    border-radius: 0 var(--rv-radius-xs) var(--rv-radius-xs) 0;
+    color: var(--rv-ink);
+}
+
+.st-vault-rag-reader-code {
+    margin: 0;
+    padding: var(--rv-space-2);
+    border: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-xs);
+    background: var(--rv-bg-well);
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+    overflow-x: auto;
+}
+
+.st-vault-rag-reader-inline-code {
+    padding: 0 var(--rv-space-1);
+    border-radius: var(--rv-radius-xs);
+    background: var(--rv-bg-well);
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+}
+
+.st-vault-rag-reader-hr {
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    margin: var(--rv-space-1) 0;
+}
+
+.st-vault-rag-wikilink {
+    display: inline;
+    padding: 0 var(--rv-space-2xs);
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: var(--rv-tone-accent);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+    border-radius: var(--rv-radius-xs);
+}
+
+.st-vault-rag-wikilink:hover {
+    background: var(--rv-accent-subtle);
+}
+
+.st-vault-rag-wikilink.is-missing {
+    color: var(--rv-tone-warn);
+    text-decoration-style: dashed;
+}
+
+.st-vault-rag-reader-connections {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding-top: var(--rv-space-2);
+    margin-top: auto;
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    background: transparent;
+    min-width: 0;
+}
+
+.st-vault-rag-reader-conn-title {
+    font-size: var(--rv-text-sm);
+    font-weight: 700;
+    color: var(--rv-ink);
+}
+
+.st-vault-rag-reader-conn-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.st-vault-rag-reader-conn-label {
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    color: var(--rv-muted);
+}
+
+.st-vault-rag-connection-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--rv-control-xs);
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border: none;
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-accent-subtle);
+    color: var(--rv-tone-accent);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.st-vault-rag-connection-chip:hover {
+    background: var(--rv-accent-hover);
+}
+
+.st-vault-rag-connection-chip.is-missing {
+    background: var(--rv-tone-warn-bg);
+    color: var(--rv-tone-warn);
+    text-decoration: underline;
+    text-decoration-style: dashed;
+}
+
+.st-vault-rag-edit-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: var(--rv-space-2);
+    border: none;
+    background: transparent;
+    min-width: 0;
+}
+
+.st-vault-rag-props-custom-badge {
+    margin-left: auto;
+}
+
+.st-vault-rag-props-flags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-3);
+    min-width: 0;
+}
+
+.st-vault-rag-chip-editor {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-height: var(--rv-control-sm);
+    padding: var(--rv-space-1);
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-control-bg);
+    box-sizing: border-box;
+    min-width: 0;
+    cursor: text;
+}
+
+.st-vault-rag-chip-editor:focus-within {
+    border-color: var(--rv-accent-border);
+}
+
+.st-vault-rag-chip-list {
+    display: contents;
+}
+
+.st-vault-rag-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-2xs) var(--rv-space-1) var(--rv-space-2xs) var(--rv-space-2);
+    border: none;
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-accent-subtle);
+    color: var(--rv-ink);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.st-vault-rag-chip-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.st-vault-rag-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--rv-control-xs);
+    padding: 0 var(--rv-space-1);
+    border: none;
+    border-radius: var(--rv-radius-pill);
+    background: transparent;
+    color: var(--rv-ink);
+    cursor: pointer;
+    font-size: var(--rv-text-xs);
+}
+
+.st-vault-rag-chip-remove:hover {
+    background: var(--rv-accent-hover);
+}
+
+.st-vault-rag-chip-input {
+    flex: 1 1 90px;
+    min-width: 60px;
+    min-height: var(--rv-control-xs);
+    padding: 0 var(--rv-space-1);
+    border: none;
+    background: transparent;
+    color: var(--rv-ink);
+    font-size: var(--rv-text-sm);
+    box-sizing: border-box;
+}
+
+.st-vault-rag-relations-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    border: none;
+    background: transparent;
+    min-width: 0;
+}
+
+.st-vault-rag-relations-add-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.st-vault-rag-relations-add-row select.text_pole {
+    flex: 0 1 120px;
+    min-width: 96px;
+}
+
+.st-vault-rag-relations-add-row input.text_pole {
+    flex: 1 1 130px;
+    min-width: 90px;
+}
+
+.st-vault-rag-relations-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.st-vault-rag-ide-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-1) 0;
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    background: transparent;
+    min-width: 0;
+}
+
+.st-vault-rag-ide-jumper {
+    flex: 1 1 120px;
+    min-width: 96px;
+    max-width: 210px;
+}
+
+.st-vault-rag-ide-telemetry {
+    margin-left: auto;
+    font-size: var(--rv-text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--rv-muted);
+    white-space: nowrap;
+}
+
+.st-vault-rag-ide-telemetry[data-tone="warn"] {
+    color: var(--rv-tone-warn);
+    font-weight: 600;
+}
+
+.st-vault-rag-autocomplete-listbox {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2xs);
+    max-height: min(32dvh, 220px);
+    overflow-y: auto;
+    padding: var(--rv-space-1);
+    border: 1px solid var(--rv-accent-border);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-plane);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--rv-shadow) 35%, transparent);
+    z-index: 20;
+    min-width: 0;
+}
+
+.st-vault-rag-autocomplete-option {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border-radius: var(--rv-radius-xs);
+    cursor: pointer;
+    color: var(--rv-ink);
+    min-width: 0;
+}
+
+.st-vault-rag-autocomplete-option:hover,
+.st-vault-rag-autocomplete-option.is-active,
+.st-vault-rag-autocomplete-option[aria-selected="true"] {
+    background: var(--rv-selected);
+}
+
+.st-vault-rag-autocomplete-title {
+    font-size: var(--rv-text-sm);
+    font-weight: 600;
+    color: var(--rv-ink);
+}
+
+.st-vault-rag-autocomplete-meta {
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ==========================================================================
+   Magic Wand Menu Row (#st_vault_rag_wand_container — sibling <button> controls)
+   ========================================================================== */
+
+#extensionsMenu > #st_vault_rag_wand_container > .st-vault-rag-wand-row {
+    padding: 0 var(--rv-space-1) 0 0;
+    align-items: center;
+    column-gap: var(--rv-space-1);
+}
+
+#extensionsMenu > #st_vault_rag_wand_container > .st-vault-rag-wand-row:has(:focus-visible) {
+    opacity: 1;
+}
+
+.st-vault-rag-wand-trigger {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    column-gap: 10px;
+    padding: 5px 0 5px 5px;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
 
 .st-vault-rag-wand-label {
     flex: 1 1 auto;
@@ -1089,7 +1802,7 @@
 
 .st-vault-rag-wand-badge {
     margin-left: auto;
-    padding: 1px var(--rv-space-2);
+    padding: var(--rv-space-2xs) var(--rv-space-2);
     font-size: var(--rv-text-xs);
     font-weight: 700;
     letter-spacing: 0.04em;
@@ -1136,7 +1849,7 @@
 }
 
 /* ==========================================================================
-   Server Plugin Disconnected Setup Walkthrough
+   Server Plugin Disconnected Setup Walkthrough (De-Boxed Hairline Steps)
    ========================================================================== */
 
 .popup:has(.st-vault-rag-setup-modal) {
@@ -1155,7 +1868,7 @@
     width: 100%;
     min-width: min(560px, 88vw);
     max-width: 640px;
-    padding: var(--rv-space-1) 2px;
+    padding: var(--rv-space-1) var(--rv-space-2xs);
     box-sizing: border-box;
     container-type: inline-size;
 }
@@ -1169,8 +1882,8 @@
 
 .st-vault-rag-walkthrough-icon {
     font-size: 1.25em;
-    margin-top: 2px;
     color: var(--rv-accent);
+    flex: 0 0 auto;
 }
 
 .st-vault-rag-walkthrough-heading {
@@ -1200,11 +1913,17 @@
     display: flex;
     flex-direction: column;
     gap: var(--rv-space-1);
-    padding: var(--rv-space-2) var(--rv-space-3);
-    border-radius: var(--rv-radius-sm);
-    border: 1px solid var(--rv-line);
-    background: var(--rv-bg-plane);
+    padding: var(--rv-space-2) 0 0;
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    border-radius: 0;
+    background: transparent;
     min-width: 0;
+}
+
+.st-vault-rag-walkthrough-step:first-child {
+    border-top: none;
+    padding-top: 0;
 }
 
 .st-vault-rag-walkthrough-step-label {
@@ -1248,18 +1967,26 @@
     }
 
     .st-vault-rag-modal-notes-list {
-        max-height: 220px;
+        max-height: 280px;
     }
 
     .st-vault-rag-modal-bar {
         flex-wrap: wrap;
     }
 
+    .st-vault-rag-modal-topbar-manage {
+        flex: 1 1 100%;
+        justify-content: flex-start;
+        padding-left: 0;
+        padding-top: var(--rv-space-2);
+        border-left: none;
+        border-top: 1px solid var(--rv-line-subtle);
+    }
+
     .st-vault-rag-banner-retrieval {
         margin-left: 0;
     }
 
-    #st_vault_rag_modal_delete_vault_btn,
     #st_vault_rag_modal_delete_note_btn {
         margin-left: 0;
     }
@@ -1276,11 +2003,27 @@
 }
 
 @container (max-width: 420px) {
+    .st-vault-rag-browser-controls {
+        grid-template-columns: 1fr;
+    }
+
     .st-vault-rag-drawer-body .menu_button,
     .st-vault-rag-modal .menu_button,
     .st-vault-rag-setup-modal .menu_button,
     .st-vault-rag-modal-compiler-row label {
         white-space: normal;
+    }
+
+    .st-vault-rag-inline-pair {
+        flex-wrap: wrap;
+    }
+
+    .st-vault-rag-confirm-actions {
+        width: 100%;
+    }
+
+    .st-vault-rag-confirm-actions .menu_button {
+        flex: 1 1 auto;
     }
 
     .st-vault-rag-note-row {
@@ -1297,6 +2040,14 @@
         flex-shrink: 0;
         white-space: nowrap;
     }
+
+    .st-vault-rag-ide-telemetry {
+        margin-left: 0;
+    }
+
+    .st-vault-rag-ide-jumper {
+        max-width: 100%;
+    }
 }
 
 @container (max-width: 360px) {
@@ -1312,6 +2063,12 @@
         flex: 1 1 100%;
         width: 100%;
         min-width: 0;
+    }
+
+    .st-vault-rag-relations-add-row select.text_pole,
+    .st-vault-rag-relations-add-row input.text_pole {
+        flex: 1 1 100%;
+        width: 100%;
     }
 }
 
@@ -1331,7 +2088,7 @@
 
 @media (max-width: 720px) {
     .popup:has(.st-vault-rag-modal) {
-        width: min(920px, 96dvw);
+        width: min(1040px, 96dvw);
     }
 
     .popup:has(.st-vault-rag-setup-modal) {
@@ -1371,6 +2128,8 @@
 
 @media (prefers-reduced-motion: reduce) {
     .st-vault-rag-wand-badge,
+    .st-vault-rag-details-caret,
+    .st-vault-rag-inline-caret,
     .st-vault-rag-settings .menu_button,
     .st-vault-rag-modal .menu_button,
     .st-vault-rag-setup-modal .menu_button {
@@ -1388,25 +2147,34 @@
     .st-vault-rag-modal-notes-list,
     .st-vault-rag-code-snippet,
     .st-vault-rag-confirm-bar,
-    .st-vault-rag-walkthrough-step,
     .st-vault-rag-target-indicator,
     .st-vault-rag-target-banner,
     .st-vault-rag-preview[readonly],
     .st-vault-rag-dirty-badge,
     .st-vault-rag-note-badge,
+    .rv-badge,
     .st-vault-rag-modal .st-vault-rag-note-pin,
-    .st-vault-rag-wand-badge {
+    .st-vault-rag-wand-badge,
+    .st-vault-rag-reader-pane,
+    .st-vault-rag-chip-editor,
+    .st-vault-rag-autocomplete-listbox,
+    .st-vault-rag-mode-btn[aria-pressed="true"] {
         border-color: CanvasText;
     }
 
     .st-vault-rag-subpanel,
     .st-vault-rag-kv-warning,
-    .st-vault-rag-pinned-notice {
+    .st-vault-rag-pinned-notice,
+    .st-vault-rag-external-path-row,
+    .st-vault-rag-reader-quote {
         border-left-color: Highlight;
     }
 
     .st-vault-rag-note-row.is-active,
-    .st-vault-rag-modal .st-vault-rag-note-pin[aria-pressed="true"] {
+    .st-vault-rag-modal .st-vault-rag-note-pin[aria-pressed="true"],
+    .st-vault-rag-mode-btn[aria-pressed="true"],
+    .st-vault-rag-autocomplete-option.is-active,
+    .st-vault-rag-autocomplete-option[aria-selected="true"] {
         border-color: Highlight;
         background: Highlight;
         color: HighlightText;

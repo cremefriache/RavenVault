@@ -49,7 +49,7 @@ function normalizeRelPathSet(relPaths) {
 
 const normalizeDisabledRelPaths = normalizeRelPathSet;
 
-function buildPageLookupMaps(pages) {
+export function buildPageLookupMaps(pages) {
     const byId = new Map();
     const byLookupKey = new Map();
     for (const page of pages) {
@@ -1117,6 +1117,7 @@ export class ObsidianVaultIndex {
         characterMode = 'character',
         latestTurnText = '',
         queryText = '',
+        knowerContextText = undefined,
         disabledRelPaths = null,
     }) {
         const allPages = this._readAllPages();
@@ -1136,9 +1137,12 @@ export class ObsidianVaultIndex {
             for (const a of resolvedActiveChar.aliases) activeIdentityKeys.add(normalizeLookupKey(a));
         }
 
-        // In world_narrator mode, evaluate knower presence ONLY against `latestTurnText`
-        // (never `priorContextText`) so earlier turns cannot leak secret notes.
-        const rawLatestNorm = String(latestTurnText || queryText || '')
+        // In world_narrator mode, evaluate knower presence ONLY against `knowerContextText` (when
+        // explicitly provided as a string, even '') or `latestTurnText` (never `priorContextText`).
+        const rawKnowerText = typeof knowerContextText === 'string'
+            ? knowerContextText
+            : String(latestTurnText || queryText || '');
+        const rawLatestNorm = rawKnowerText
             .normalize('NFC')
             .replace(/[’']/g, "'");
 
@@ -1205,6 +1209,8 @@ export class ObsidianVaultIndex {
         priorContextText = '',
         activeCharacter = '',
         characterMode = 'character',
+        knowerContextText = undefined,
+        includeConstant = true,
         tokenBudget = 450,
         maxPrimarySections = 5,
         expandHops = 1,
@@ -1286,6 +1292,7 @@ export class ObsidianVaultIndex {
             activeCharacter,
             characterMode,
             latestTurnText: rawLatest,
+            knowerContextText,
             disabledRelPaths,
         });
 
@@ -1347,35 +1354,38 @@ export class ObsidianVaultIndex {
             cosine: Number(h.cosine.toFixed(4)),
         });
 
-        // Collect active constant/pinned pages & all their sections in canonical document order (`section_ord ASC`).
-        const pinnedSet = normalizeRelPathSet(pinnedRelPaths);
-        const unpinnedSet = normalizeRelPathSet(unpinnedRelPaths);
-        const constantPages = allowedPages
-            .filter(page => pinnedSet.has(page.relPath) || (page.isConstant && !unpinnedSet.has(page.relPath)))
-            .sort((a, b) => a.relPath.localeCompare(b.relPath));
-
+        // Collect active constant/pinned pages & all their sections in canonical document order (`section_ord ASC`),
+        // unless `includeConstant === false` (agentic search mode).
         const constantPageIds = new Set();
         const pinnedHits = [];
         let pinnedCount = 0;
-        for (const page of constantPages) {
-            constantPageIds.add(page.pageId);
-            const pageSecs = (sectionsByPage.get(page.pageId) ?? [])
-                .slice()
-                .sort((a, b) => a.section_ord - b.section_ord);
-            if (pageSecs.length === 0) continue;
-            pinnedCount += 1;
-            for (const sec of pageSecs) {
-                pinnedHits.push({
-                    section: sec,
-                    page,
-                    isConstant: true,
-                    rrfScore: 0,
-                    rAlias: null,
-                    rFts: null,
-                    rDense: null,
-                    bm25: 0,
-                    cosine: 0,
-                });
+        if (includeConstant !== false) {
+            const pinnedSet = normalizeRelPathSet(pinnedRelPaths);
+            const unpinnedSet = normalizeRelPathSet(unpinnedRelPaths);
+            const constantPages = allowedPages
+                .filter(page => pinnedSet.has(page.relPath) || (page.isConstant && !unpinnedSet.has(page.relPath)))
+                .sort((a, b) => a.relPath.localeCompare(b.relPath));
+
+            for (const page of constantPages) {
+                constantPageIds.add(page.pageId);
+                const pageSecs = (sectionsByPage.get(page.pageId) ?? [])
+                    .slice()
+                    .sort((a, b) => a.section_ord - b.section_ord);
+                if (pageSecs.length === 0) continue;
+                pinnedCount += 1;
+                for (const sec of pageSecs) {
+                    pinnedHits.push({
+                        section: sec,
+                        page,
+                        isConstant: true,
+                        rrfScore: 0,
+                        rAlias: null,
+                        rFts: null,
+                        rDense: null,
+                        bm25: 0,
+                        cosine: 0,
+                    });
+                }
             }
         }
         const pinnedTokenEstimate = pinnedHits.length > 0
@@ -1948,38 +1958,7 @@ export class ObsidianVaultIndex {
     }
 }
 
-/**
- * Runs `<15ms` passive 4-Signal Hybrid Retrieval pooled across 1..N active vault tiers
- * (`Chat > Character/Group > Global`) inside ONE shared `tokenBudget` (`<= 450` default).
- */
-export async function queryVaultsUnified({
-    tiers = [],
-    queryText = '',
-    latestTurnText = '',
-    priorContextText = '',
-    activeCharacter = '',
-    characterMode = 'character',
-    tokenBudget = 450,
-    maxPrimarySections = 5,
-    expandHops = 1,
-    rrfK = 60,
-} = {}) {
-    const t0 = performance.now();
-
-    const safeBudget = Number.isFinite(Number(tokenBudget)) && Number(tokenBudget) >= 40
-        ? Math.floor(Number(tokenBudget))
-        : 450;
-    const safeMaxPrimary = Number.isFinite(Number(maxPrimarySections)) && Number(maxPrimarySections) >= 1
-        ? Math.floor(Number(maxPrimarySections))
-        : 5;
-    const safeExpandHops = Number.isFinite(Number(expandHops)) && Number(expandHops) > 0
-        ? Math.floor(Number(expandHops))
-        : 0;
-    const safeRrfK = Number.isFinite(Number(rrfK)) && Number(rrfK) > 0
-        ? Number(rrfK)
-        : 60;
-
-    // 1. Validate, stably sort by descending tier precedence, and deduplicate by `index.dbPath`.
+function _normalizeAndSortTiers(tiers = []) {
     const rawTiers = Array.isArray(tiers) ? tiers : [];
     const sortedInput = rawTiers
         .map((entry, origIdx) => ({ entry, origIdx }))
@@ -2005,32 +1984,16 @@ export async function queryVaultsUnified({
             unpinnedSet: normalizeRelPathSet(entry.unpinnedRelPaths ?? null),
         });
     }
+    return dedupedTiers;
+}
 
-    const rawLatest = String(latestTurnText || queryText || '').normalize('NFC').trim();
-    const rawPrior = latestTurnText ? String(priorContextText || '').normalize('NFC').trim() : '';
-    if (dedupedTiers.length === 0 || !rawLatest) {
-        const firstEmbedder = dedupedTiers[0]?.index?.embedder ?? null;
-        return {
-            injectedPrompt: '',
-            hits: [],
-            neighborSummaries: [],
-            tokenEstimate: 0,
-            pinnedCount: 0,
-            pinnedTokenEstimate: 0,
-            latencyMs: Number((performance.now() - t0).toFixed(2)),
-            gatedOut: true,
-            telemetry: {
-                topBm25: 0,
-                topCosine: 0,
-                gazetteerHits: 0,
-                effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
-                embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
-                pinnedCount: 0,
-                pinnedTokenEstimate: 0,
-            },
-        };
-    }
-
+async function _loadUnifiedTiersAndVisibility({
+    dedupedTiers,
+    activeCharacter = '',
+    characterMode = 'character',
+    knowerContextText = undefined,
+    fallbackKnowerText = '',
+}) {
     for (const tierEntry of dedupedTiers) {
         if (tierEntry.index._closed) {
             throw new Error('ObsidianVaultIndex is closed.');
@@ -2042,19 +2005,7 @@ export async function queryVaultsUnified({
         }
     }
 
-    const latestFtsTokens = buildSafeFts5Query(rawLatest);
-    const ftsTermCount = latestFtsTokens ? latestFtsTokens.split(' OR ').length : 0;
-    const needsPriorContext = Boolean(
-        rawPrior &&
-        rawLatest.length <= 110 &&
-        ftsTermCount <= 2 &&
-        CROSS_TURN_FOLLOWUP_RE.test(rawLatest),
-    );
-    const cleanQuery = needsPriorContext
-        ? `${rawPrior.slice(-260)}\n${rawLatest}`
-        : rawLatest;
-
-    // 2. Pre-collect all pages across active tiers for cross-tier `activeCharacter` and `known_by` resolution.
+    // Pre-collect all pages across active tiers for cross-tier `activeCharacter` and `known_by` resolution.
     const tierStates = dedupedTiers.map((tierEntry, tIdx) => {
         const allPages = tierEntry.index._readAllPages();
         const { byId: allById, byLookupKey: allByLookupKey } = buildPageLookupMaps(allPages);
@@ -2114,18 +2065,23 @@ export async function queryVaultsUnified({
         return null;
     };
 
-    const rawLatestNorm = String(rawLatest || '')
+    const rawKnowerText = typeof knowerContextText === 'string'
+        ? knowerContextText
+        : String(fallbackKnowerText || '');
+    const rawLatestNorm = rawKnowerText
         .normalize('NFC')
         .replace(/[’']/g, "'");
 
-    // 3. Filter each tier in descending precedence order (`Chat > Character/Group > Global`)
-    //    and enforce `title_key` override precedence across tiers.
+    // Filter each tier in descending precedence order (`Chat > Character/Group > Global`)
+    // and enforce `title_key` override precedence across tiers (with muted-override fallback).
+    // Titles containing `#` use exact title shadowing so `"Chain-Locker #14"` never shadows `"Chain-Locker"`.
     const seenTitleKeys = new Set();
     const allAllowedPageRecs = [];
 
     for (const ts of tierStates) {
         for (const page of ts.allPages) {
-            if (page.titleKey && seenTitleKeys.has(page.titleKey)) {
+            const shadowKey = _shadowTitleKey(page);
+            if (shadowKey && seenTitleKeys.has(shadowKey)) {
                 continue;
             }
             let allowed = page.ragEnabled && !ts.tierEntry.disabledSet.has(page.relPath);
@@ -2168,39 +2124,36 @@ export async function queryVaultsUnified({
             }
         }
 
-        // Register surviving titleKeys AFTER filtering this tier so same-tier duplicate titles stay intact.
+        // Register surviving shadow keys AFTER filtering this tier so same-tier duplicate titles stay intact.
         for (const pageRec of ts.allowedPages) {
-            if (pageRec.page.titleKey) {
-                seenTitleKeys.add(pageRec.page.titleKey);
+            const shadowKey = _shadowTitleKey(pageRec.page);
+            if (shadowKey) {
+                seenTitleKeys.add(shadowKey);
             }
         }
     }
 
-    if (allAllowedPageRecs.length === 0) {
-        const firstEmbedder = dedupedTiers[0]?.index?.embedder ?? null;
-        return {
-            injectedPrompt: '',
-            hits: [],
-            neighborSummaries: [],
-            tokenEstimate: 0,
-            pinnedCount: 0,
-            pinnedTokenEstimate: 0,
-            latencyMs: Number((performance.now() - t0).toFixed(2)),
-            gatedOut: true,
-            telemetry: {
-                topBm25: 0,
-                topCosine: 0,
-                gazetteerHits: 0,
-                effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
-                embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
-                pinnedCount: 0,
-                pinnedTokenEstimate: 0,
-            },
-        };
-    }
-
-    // Build cross-tier lookup map for 1-hop `[[wikilink]]` resolution in descending tier precedence.
+    // Build cross-tier lookup map in descending tier precedence:
+    // non-`#` titleKey/relPath and exact `#` titles first, then `#`-truncated fallback, then aliases & pageId.
     const unifiedByLookupKey = new Map();
+    for (const ts of tierStates) {
+        for (const pageRec of ts.allowedPages) {
+            const { page } = pageRec;
+            const titleHasHash = String(page.title ?? '').includes('#');
+            if (!titleHasHash && page.titleKey && !unifiedByLookupKey.has(page.titleKey)) {
+                unifiedByLookupKey.set(page.titleKey, pageRec);
+            } else if (titleHasHash) {
+                const exactTitleKey = normExactTarget(page.title);
+                if (exactTitleKey && !unifiedByLookupKey.has(exactTitleKey)) {
+                    unifiedByLookupKey.set(exactTitleKey, pageRec);
+                }
+            }
+            const relKey = normalizeLookupKey(page.relPath);
+            if (relKey && !String(page.relPath ?? '').includes('#') && !unifiedByLookupKey.has(relKey)) {
+                unifiedByLookupKey.set(relKey, pageRec);
+            }
+        }
+    }
     for (const ts of tierStates) {
         for (const pageRec of ts.allowedPages) {
             const { page } = pageRec;
@@ -2223,6 +2176,274 @@ export async function queryVaultsUnified({
             const idKey = normalizeLookupKey(page.pageId);
             if (idKey && !unifiedByLookupKey.has(idKey)) unifiedByLookupKey.set(idKey, pageRec);
         }
+    }
+
+    return {
+        tierStates,
+        activeCharQPageIds,
+        allAllowedPageRecs,
+        unifiedByLookupKey,
+    };
+}
+
+function _shadowTitleKey(page) {
+    const title = String(page?.title ?? '');
+    if (title.includes('#')) {
+        return `exact:${normExactTarget(title)}`;
+    }
+    return page?.titleKey || normExactTarget(title);
+}
+
+function normExactTarget(value) {
+    return String(value ?? '')
+        .normalize('NFC')
+        .trim()
+        .replace(/[’']/g, "'")
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+}
+
+function normRelPathTarget(value) {
+    return String(value ?? '')
+        .normalize('NFC')
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '')
+        .trim();
+}
+
+function _lookupExactTargetInAllowed(allAllowedPageRecs, candidate, { allowTitleKeyFallback = true } = {}) {
+    if (!candidate || allAllowedPageRecs.length === 0) return null;
+
+    // 1. Exact `relPath` match (exact case, then case-insensitive; also `.md` suffix if omitted).
+    const candRel = normRelPathTarget(candidate);
+    if (candRel) {
+        const candRelLower = candRel.toLowerCase();
+        for (const rec of allAllowedPageRecs) {
+            if (normRelPathTarget(rec.page.relPath) === candRel) return rec;
+        }
+        for (const rec of allAllowedPageRecs) {
+            if (normRelPathTarget(rec.page.relPath).toLowerCase() === candRelLower) return rec;
+        }
+        if (!candRelLower.endsWith('.md')) {
+            const candRelMd = `${candRel}.md`;
+            const candRelMdLower = `${candRelLower}.md`;
+            for (const rec of allAllowedPageRecs) {
+                if (normRelPathTarget(rec.page.relPath) === candRelMd) return rec;
+            }
+            for (const rec of allAllowedPageRecs) {
+                if (normRelPathTarget(rec.page.relPath).toLowerCase() === candRelMdLower) return rec;
+            }
+        }
+    }
+
+    // 2. Exact `pageId` match (exact case, then case-insensitive).
+    const candIdLower = candidate.toLowerCase();
+    for (const rec of allAllowedPageRecs) {
+        if (rec.page.pageId === candidate) return rec;
+    }
+    for (const rec of allAllowedPageRecs) {
+        if (rec.page.pageId.toLowerCase() === candIdLower) return rec;
+    }
+
+    // 3. Exact literal `title` match first; fallback to `titleKey === normalizeLookupKey(candidate)`
+    //    only for non-`#` candidates against non-`#` titles (so `"Chain-Locker"` never matches `"Chain-Locker #14"`).
+    const candExact = normExactTarget(candidate);
+    for (const rec of allAllowedPageRecs) {
+        if (normExactTarget(rec.page.title) === candExact) return rec;
+    }
+    if (!candidate.includes('#') && allowTitleKeyFallback) {
+        const candLookup = normalizeLookupKey(candidate);
+        if (candLookup) {
+            for (const rec of allAllowedPageRecs) {
+                if (!String(rec.page.title ?? '').includes('#') && rec.page.titleKey === candLookup) {
+                    return rec;
+                }
+            }
+        }
+    }
+
+    // 4. Exact literal `aliases` match.
+    for (const rec of allAllowedPageRecs) {
+        if (rec.page.aliases.some(a => normExactTarget(a) === candExact)) return rec;
+    }
+
+    // 5. Unambiguous normalized file-stem match.
+    const candStem = normExactTarget(candidate.replace(/\.md$/i, ''));
+    if (candStem) {
+        const matches = allAllowedPageRecs.filter(
+            rec => normExactTarget(path.posix.basename(rec.page.relPath, '.md')) === candStem,
+        );
+        if (matches.length === 1) return matches[0];
+    }
+
+    return null;
+}
+
+function _resolveAllowedTargetPage(allAllowedPageRecs, rawTarget) {
+    const trimmed = String(rawTarget ?? '').trim().replace(/^\[\[/, '').replace(/\]\]$/, '').trim();
+    const pipeIdx = trimmed.indexOf('|');
+    const withoutAlias = (pipeIdx >= 0 ? trimmed.slice(0, pipeIdx) : trimmed).trim();
+    if (!withoutAlias) {
+        return { pageRec: null, fragment: '' };
+    }
+
+    const directHit = _lookupExactTargetInAllowed(allAllowedPageRecs, withoutAlias, { allowTitleKeyFallback: true });
+    if (directHit) {
+        return { pageRec: directHit, fragment: '' };
+    }
+
+    if (withoutAlias.includes('#')) {
+        for (const allowTitleKeyFallback of [false, true]) {
+            let searchEnd = withoutAlias.length;
+            while (searchEnd > 0) {
+                const hashIdx = withoutAlias.lastIndexOf('#', searchEnd - 1);
+                if (hashIdx < 0) break;
+                const baseTarget = withoutAlias.slice(0, hashIdx).trim();
+                const fragment = withoutAlias.slice(hashIdx + 1).trim();
+                if (baseTarget) {
+                    const splitHit = _lookupExactTargetInAllowed(allAllowedPageRecs, baseTarget, { allowTitleKeyFallback });
+                    if (splitHit) {
+                        return { pageRec: splitHit, fragment };
+                    }
+                }
+                searchEnd = hashIdx;
+            }
+        }
+    }
+
+    return { pageRec: null, fragment: '' };
+}
+
+function _truncateSectionBodyToBudget(rawBody, safeBudget) {
+    const trimmed = String(rawBody ?? '').trim();
+    if (estimateTokens(trimmed) <= safeBudget) return trimmed;
+    const codePoints = Array.from(trimmed);
+    let lo = 0;
+    let hi = codePoints.length;
+    let best = '';
+    while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        const candidate = mid < codePoints.length
+            ? `${codePoints.slice(0, mid).join('').trimEnd()}...`
+            : codePoints.join('');
+        if (estimateTokens(candidate) <= safeBudget) {
+            best = candidate;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    return best || '...';
+}
+
+/**
+ * Runs `<15ms` passive 4-Signal Hybrid Retrieval pooled across 1..N active vault tiers
+ * (`Chat > Character/Group > Global`) inside ONE shared `tokenBudget` (`<= 450` default).
+ */
+export async function queryVaultsUnified({
+    tiers = [],
+    queryText = '',
+    latestTurnText = '',
+    priorContextText = '',
+    activeCharacter = '',
+    characterMode = 'character',
+    knowerContextText = undefined,
+    includeConstant = true,
+    tokenBudget = 450,
+    maxPrimarySections = 5,
+    expandHops = 1,
+    rrfK = 60,
+} = {}) {
+    const t0 = performance.now();
+
+    const safeBudget = Number.isFinite(Number(tokenBudget)) && Number(tokenBudget) >= 40
+        ? Math.floor(Number(tokenBudget))
+        : 450;
+    const safeMaxPrimary = Number.isFinite(Number(maxPrimarySections)) && Number(maxPrimarySections) >= 1
+        ? Math.floor(Number(maxPrimarySections))
+        : 5;
+    const safeExpandHops = Number.isFinite(Number(expandHops)) && Number(expandHops) > 0
+        ? Math.floor(Number(expandHops))
+        : 0;
+    const safeRrfK = Number.isFinite(Number(rrfK)) && Number(rrfK) > 0
+        ? Number(rrfK)
+        : 60;
+
+    // 1. Validate, stably sort by descending tier precedence, and deduplicate by `index.dbPath`.
+    const dedupedTiers = _normalizeAndSortTiers(tiers);
+
+    const rawLatest = String(latestTurnText || queryText || '').normalize('NFC').trim();
+    const rawPrior = latestTurnText ? String(priorContextText || '').normalize('NFC').trim() : '';
+    if (dedupedTiers.length === 0 || !rawLatest) {
+        const firstEmbedder = dedupedTiers[0]?.index?.embedder ?? null;
+        return {
+            injectedPrompt: '',
+            hits: [],
+            neighborSummaries: [],
+            tokenEstimate: 0,
+            pinnedCount: 0,
+            pinnedTokenEstimate: 0,
+            latencyMs: Number((performance.now() - t0).toFixed(2)),
+            gatedOut: true,
+            telemetry: {
+                topBm25: 0,
+                topCosine: 0,
+                gazetteerHits: 0,
+                effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
+                embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
+                pinnedCount: 0,
+                pinnedTokenEstimate: 0,
+            },
+        };
+    }
+
+    const latestFtsTokens = buildSafeFts5Query(rawLatest);
+    const ftsTermCount = latestFtsTokens ? latestFtsTokens.split(' OR ').length : 0;
+    const needsPriorContext = Boolean(
+        rawPrior &&
+        rawLatest.length <= 110 &&
+        ftsTermCount <= 2 &&
+        CROSS_TURN_FOLLOWUP_RE.test(rawLatest),
+    );
+    const cleanQuery = needsPriorContext
+        ? `${rawPrior.slice(-260)}\n${rawLatest}`
+        : rawLatest;
+
+    // 2. Open/sync tiers, resolve cross-tier activeCharacter + known_by, and apply tier precedence.
+    const {
+        tierStates,
+        activeCharQPageIds,
+        allAllowedPageRecs,
+        unifiedByLookupKey,
+    } = await _loadUnifiedTiersAndVisibility({
+        dedupedTiers,
+        activeCharacter,
+        characterMode,
+        knowerContextText,
+        fallbackKnowerText: rawLatest,
+    });
+
+    if (allAllowedPageRecs.length === 0) {
+        const firstEmbedder = dedupedTiers[0]?.index?.embedder ?? null;
+        return {
+            injectedPrompt: '',
+            hits: [],
+            neighborSummaries: [],
+            tokenEstimate: 0,
+            pinnedCount: 0,
+            pinnedTokenEstimate: 0,
+            latencyMs: Number((performance.now() - t0).toFixed(2)),
+            gatedOut: true,
+            telemetry: {
+                topBm25: 0,
+                topCosine: 0,
+                gazetteerHits: 0,
+                effectiveEmbedderMode: firstEmbedder?.mode ?? 'lexical',
+                embedderFallbackReason: firstEmbedder?.fallbackReason ?? null,
+                pinnedCount: 0,
+                pinnedTokenEstimate: 0,
+            },
+        };
     }
 
     // Load surviving sections keyed by `${tIdx}::${section_id}` and `${tIdx}::${page_id}`.
@@ -2281,37 +2502,40 @@ export async function queryVaultsUnified({
         vaultId: h.tierEntry.vaultId,
     });
 
-    // Collect active constant/pinned pages & all their sections in canonical document order (`section_ord ASC`).
-    const constantPageRecs = allAllowedPageRecs
-        .filter(rec => rec.tierEntry.pinnedSet.has(rec.page.relPath) || (rec.page.isConstant && !rec.tierEntry.unpinnedSet.has(rec.page.relPath)))
-        .sort((a, b) => (a.tIdx - b.tIdx) || a.page.relPath.localeCompare(b.page.relPath));
-
+    // Collect active constant/pinned pages & all their sections in canonical document order (`section_ord ASC`),
+    // unless `includeConstant === false` (agentic search mode).
     const constantQPageIds = new Set();
     const pinnedHits = [];
     let pinnedCount = 0;
-    for (const pageRec of constantPageRecs) {
-        constantQPageIds.add(pageRec.qPageId);
-        const pageSecs = (sectionsByPage.get(pageRec.qPageId) ?? [])
-            .slice()
-            .sort((a, b) => a.sec.section_ord - b.sec.section_ord);
-        if (pageSecs.length === 0) continue;
-        pinnedCount += 1;
-        for (const secRec of pageSecs) {
-            pinnedHits.push({
-                qSecId: secRec.qSecId,
-                qPageId: secRec.qPageId,
-                tIdx: secRec.tIdx,
-                tierEntry: secRec.tierEntry,
-                section: secRec.sec,
-                page: secRec.page,
-                isConstant: true,
-                rrfScore: 0,
-                rAlias: null,
-                rFts: null,
-                rDense: null,
-                bm25: 0,
-                cosine: 0,
-            });
+    if (includeConstant !== false) {
+        const constantPageRecs = allAllowedPageRecs
+            .filter(rec => rec.tierEntry.pinnedSet.has(rec.page.relPath) || (rec.page.isConstant && !rec.tierEntry.unpinnedSet.has(rec.page.relPath)))
+            .sort((a, b) => (a.tIdx - b.tIdx) || a.page.relPath.localeCompare(b.page.relPath));
+
+        for (const pageRec of constantPageRecs) {
+            constantQPageIds.add(pageRec.qPageId);
+            const pageSecs = (sectionsByPage.get(pageRec.qPageId) ?? [])
+                .slice()
+                .sort((a, b) => a.sec.section_ord - b.sec.section_ord);
+            if (pageSecs.length === 0) continue;
+            pinnedCount += 1;
+            for (const secRec of pageSecs) {
+                pinnedHits.push({
+                    qSecId: secRec.qSecId,
+                    qPageId: secRec.qPageId,
+                    tIdx: secRec.tIdx,
+                    tierEntry: secRec.tierEntry,
+                    section: secRec.sec,
+                    page: secRec.page,
+                    isConstant: true,
+                    rrfScore: 0,
+                    rAlias: null,
+                    rFts: null,
+                    rDense: null,
+                    bm25: 0,
+                    cosine: 0,
+                });
+            }
         }
     }
     const pinnedTokenEstimate = pinnedHits.length > 0
@@ -2911,5 +3135,320 @@ export async function queryVaultsUnified({
             pinnedCount,
             pinnedTokenEstimate,
         },
+    };
+}
+
+/**
+ * Passive, read-only SQLite-backed page reader for opt-in multi-hop agent lookup (`vault_read_page`).
+ * Enforces cross-tier precedence, `visibility: secret` / `known_by` epistemic gating,
+ * zero existence leaks, `tokenBudget` accumulation, and `escapeStMacros()` on every returned string.
+ */
+export async function readVaultPageUnified({
+    tiers = [],
+    target = '',
+    heading = '',
+    activeCharacter = '',
+    characterMode = 'character',
+    knowerContextText = '',
+    tokenBudget = 600,
+} = {}) {
+    const safeKnowerContext = typeof knowerContextText === 'string' ? knowerContextText : '';
+    const parsedBudget = Number(tokenBudget);
+    const safeBudget = (
+        tokenBudget !== null
+        && tokenBudget !== ''
+        && typeof tokenBudget !== 'boolean'
+        && Number.isFinite(parsedBudget)
+    )
+        ? Math.min(2500, Math.max(80, Math.floor(parsedBudget)))
+        : 600;
+
+    const dedupedTiers = _normalizeAndSortTiers(tiers);
+    const trimmedTarget = String(target ?? '').trim().replace(/^\[\[/, '').replace(/\]\]$/, '').trim();
+    const pipeIdx = trimmedTarget.indexOf('|');
+    const withoutAlias = (pipeIdx >= 0 ? trimmedTarget.slice(0, pipeIdx) : trimmedTarget).trim();
+    if (dedupedTiers.length === 0 || !withoutAlias) {
+        return { found: false };
+    }
+
+    const { allAllowedPageRecs } = await _loadUnifiedTiersAndVisibility({
+        dedupedTiers,
+        activeCharacter,
+        characterMode,
+        knowerContextText: safeKnowerContext,
+        fallbackKnowerText: '',
+    });
+    if (allAllowedPageRecs.length === 0) {
+        return { found: false };
+    }
+
+    const { pageRec: matchedRec, fragment } = _resolveAllowedTargetPage(allAllowedPageRecs, target);
+    if (!matchedRec) {
+        return { found: false };
+    }
+
+    const { tierEntry, page } = matchedRec;
+    const allPageSections = tierEntry.index.db
+        .prepare('SELECT section_id, section_ord, heading_path, raw_body, token_estimate FROM sections WHERE page_id = ? ORDER BY section_ord ASC')
+        .all(page.pageId);
+
+    const availableHeadings = allPageSections.map(sec => escapeStMacros(sec.heading_path));
+    const explicitHeading = String(heading ?? '').trim();
+    const effectiveHeading = explicitHeading || fragment;
+
+    let candidateSections = allPageSections;
+    if (effectiveHeading) {
+        const needle = effectiveHeading.normalize('NFC').replace(/[’']/g, "'").trim().toLowerCase();
+        candidateSections = allPageSections.filter(sec => {
+            const hp = String(sec.heading_path ?? '').normalize('NFC').replace(/[’']/g, "'");
+            if (hp.toLowerCase().includes(needle)) return true;
+            const leafRaw = String(hp.split(' > ').pop() ?? '').trim();
+            const leafStripped = leafRaw.replace(/\s*\(Part\s+\d+\)\s*$/i, '').trim();
+            return leafRaw.toLowerCase() === needle || leafStripped.toLowerCase() === needle;
+        });
+    }
+
+    const selectedSections = [];
+    let cumulativeTokens = 0;
+    let truncated = false;
+
+    for (const sec of candidateSections) {
+        const secBody = String(sec.raw_body ?? '');
+        const secTokens = estimateTokens(secBody);
+        if (selectedSections.length === 0) {
+            if (secTokens <= safeBudget) {
+                selectedSections.push({
+                    sectionId: sec.section_id,
+                    sectionOrd: sec.section_ord,
+                    headingPath: sec.heading_path,
+                    content: secBody,
+                    tokenEstimate: secTokens,
+                });
+                cumulativeTokens += secTokens;
+            } else {
+                const truncatedBody = _truncateSectionBodyToBudget(secBody, safeBudget);
+                const truncTokens = estimateTokens(truncatedBody);
+                selectedSections.push({
+                    sectionId: sec.section_id,
+                    sectionOrd: sec.section_ord,
+                    headingPath: sec.heading_path,
+                    content: truncatedBody,
+                    tokenEstimate: truncTokens,
+                });
+                cumulativeTokens += truncTokens;
+                truncated = true;
+                break;
+            }
+        } else if (cumulativeTokens + secTokens <= safeBudget) {
+            selectedSections.push({
+                sectionId: sec.section_id,
+                sectionOrd: sec.section_ord,
+                headingPath: sec.heading_path,
+                content: secBody,
+                tokenEstimate: secTokens,
+            });
+            cumulativeTokens += secTokens;
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+
+    return {
+        found: true,
+        tier: tierEntry.tier,
+        vaultId: tierEntry.vaultId,
+        pageId: escapeStMacros(page.pageId),
+        relPath: escapeStMacros(page.relPath),
+        title: escapeStMacros(page.title),
+        entityType: escapeStMacros(page.entityType),
+        aliases: page.aliases.map(escapeStMacros),
+        tags: page.tags.map(escapeStMacros),
+        visibility: page.visibility,
+        knownBy: page.knownBy.map(escapeStMacros),
+        leadSummary: escapeStMacros(page.leadSummary),
+        totalSections: allPageSections.length,
+        returnedSections: selectedSections.length,
+        truncated,
+        tokenEstimate: cumulativeTokens,
+        availableHeadings,
+        sections: selectedSections.map(s => ({
+            sectionId: escapeStMacros(s.sectionId),
+            sectionOrd: s.sectionOrd,
+            headingPath: escapeStMacros(s.headingPath),
+            content: escapeStMacros(s.content),
+            tokenEstimate: s.tokenEstimate,
+        })),
+    };
+}
+
+/**
+ * Passive, read-only SQLite-backed 1-hop graph neighbor reader (`vault_neighbors`).
+ * Enforces cross-tier precedence, `visibility: secret` / `known_by` epistemic gating,
+ * zero existence leaks on outgoing/backlink targets, and `escapeStMacros()` on every string.
+ */
+export async function queryVaultNeighborsUnified({
+    tiers = [],
+    target = '',
+    direction = 'both',
+    relationType = '',
+    activeCharacter = '',
+    characterMode = 'character',
+    knowerContextText = '',
+    limit = 25,
+} = {}) {
+    if (typeof direction !== 'string') {
+        const err = new Error(`Invalid direction '${direction}'. Allowed values: 'both', 'outgoing', 'backlinks', 'incoming'.`);
+        err.statusCode = 400;
+        throw err;
+    }
+    let normDirection = direction.trim().toLowerCase();
+    if (normDirection === 'incoming') normDirection = 'backlinks';
+    if (normDirection !== 'both' && normDirection !== 'outgoing' && normDirection !== 'backlinks') {
+        const err = new Error(`Invalid direction '${direction}'. Allowed values: 'both', 'outgoing', 'backlinks', 'incoming'.`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const safeKnowerContext = typeof knowerContextText === 'string' ? knowerContextText : '';
+    const normRelFilter = String(relationType ?? '').trim().toLowerCase();
+    const parsedLimit = Number(limit);
+    const safeLimit = (
+        limit !== null
+        && limit !== ''
+        && typeof limit !== 'boolean'
+        && Number.isFinite(parsedLimit)
+    )
+        ? Math.min(100, Math.max(1, Math.floor(parsedLimit)))
+        : 25;
+
+    const dedupedTiers = _normalizeAndSortTiers(tiers);
+    const trimmedTarget = String(target ?? '').trim().replace(/^\[\[/, '').replace(/\]\]$/, '').trim();
+    const pipeIdx = trimmedTarget.indexOf('|');
+    const withoutAlias = (pipeIdx >= 0 ? trimmedTarget.slice(0, pipeIdx) : trimmedTarget).trim();
+    if (dedupedTiers.length === 0 || !withoutAlias) {
+        return { found: false };
+    }
+
+    const {
+        tierStates,
+        allAllowedPageRecs,
+        unifiedByLookupKey,
+    } = await _loadUnifiedTiersAndVisibility({
+        dedupedTiers,
+        activeCharacter,
+        characterMode,
+        knowerContextText: safeKnowerContext,
+        fallbackKnowerText: '',
+    });
+    if (allAllowedPageRecs.length === 0) {
+        return { found: false };
+    }
+
+    const { pageRec: matchedRec } = _resolveAllowedTargetPage(allAllowedPageRecs, target);
+    if (!matchedRec) {
+        return { found: false };
+    }
+
+    const { tierEntry: matchedTier, page: matchedPage } = matchedRec;
+    const outgoingLinks = [];
+    const backlinks = [];
+
+    if (normDirection === 'both' || normDirection === 'outgoing') {
+        const outRows = matchedTier.index.db
+            .prepare('SELECT to_target_key, to_target_raw, relation_type FROM page_links WHERE from_page_id = ?')
+            .all(matchedPage.pageId);
+        for (const row of outRows) {
+            if (outgoingLinks.length >= safeLimit) break;
+            const relTypeStr = String(row.relation_type ?? 'mentions');
+            if (normRelFilter && relTypeStr.trim().toLowerCase() !== normRelFilter) {
+                continue;
+            }
+            const targetRec = unifiedByLookupKey.get(row.to_target_key) ?? null;
+            if (targetRec) {
+                outgoingLinks.push({
+                    targetRaw: escapeStMacros(row.to_target_raw),
+                    relationType: escapeStMacros(relTypeStr),
+                    resolved: true,
+                    tier: targetRec.tierEntry.tier,
+                    vaultId: targetRec.tierEntry.vaultId,
+                    targetPageId: escapeStMacros(targetRec.page.pageId),
+                    targetRelPath: escapeStMacros(targetRec.page.relPath),
+                    targetTitle: escapeStMacros(targetRec.page.title),
+                    targetEntityType: escapeStMacros(targetRec.page.entityType),
+                    leadSummary: escapeStMacros(targetRec.page.leadSummary),
+                });
+            } else {
+                outgoingLinks.push({
+                    targetRaw: escapeStMacros(row.to_target_raw),
+                    relationType: escapeStMacros(relTypeStr),
+                    resolved: false,
+                    tier: null,
+                    vaultId: null,
+                    targetPageId: null,
+                    targetRelPath: null,
+                    targetTitle: null,
+                    targetEntityType: null,
+                    leadSummary: null,
+                });
+            }
+        }
+    }
+
+    if (normDirection === 'both' || normDirection === 'backlinks') {
+        const keysToCheck = [...new Set([
+            matchedPage.titleKey,
+            normalizeLookupKey(matchedPage.relPath),
+            matchedPage.pageId,
+            normalizeLookupKey(matchedPage.pageId),
+            ...matchedPage.aliases.map(normalizeLookupKey),
+            normalizeLookupKey(path.posix.basename(matchedPage.relPath, '.md')),
+        ].filter(Boolean))];
+
+        if (keysToCheck.length > 0) {
+            const placeholders = keysToCheck.map(() => '?').join(', ');
+            const sql = `SELECT from_page_id, relation_type FROM page_links WHERE to_target_key IN (${placeholders})`;
+            const seenBacklinks = new Set();
+
+            for (const ts of tierStates) {
+                if (backlinks.length >= safeLimit) break;
+                const inRows = ts.tierEntry.index.db.prepare(sql).all(...keysToCheck);
+                for (const row of inRows) {
+                    if (backlinks.length >= safeLimit) break;
+                    const sourceRec = ts.allowedById.get(row.from_page_id);
+                    if (!sourceRec || sourceRec.qPageId === matchedRec.qPageId) continue;
+                    const relTypeStr = String(row.relation_type ?? 'mentions');
+                    if (normRelFilter && relTypeStr.trim().toLowerCase() !== normRelFilter) {
+                        continue;
+                    }
+                    const dedupeKey = `${sourceRec.qPageId}::${relTypeStr}`;
+                    if (seenBacklinks.has(dedupeKey)) continue;
+                    seenBacklinks.add(dedupeKey);
+                    backlinks.push({
+                        tier: sourceRec.tierEntry.tier,
+                        vaultId: sourceRec.tierEntry.vaultId,
+                        pageId: escapeStMacros(sourceRec.page.pageId),
+                        relPath: escapeStMacros(sourceRec.page.relPath),
+                        title: escapeStMacros(sourceRec.page.title),
+                        entityType: escapeStMacros(sourceRec.page.entityType),
+                        relationType: escapeStMacros(relTypeStr),
+                        leadSummary: escapeStMacros(sourceRec.page.leadSummary),
+                    });
+                }
+            }
+        }
+    }
+
+    return {
+        found: true,
+        tier: matchedTier.tier,
+        vaultId: matchedTier.vaultId,
+        pageId: escapeStMacros(matchedPage.pageId),
+        relPath: escapeStMacros(matchedPage.relPath),
+        title: escapeStMacros(matchedPage.title),
+        entityType: escapeStMacros(matchedPage.entityType),
+        leadSummary: escapeStMacros(matchedPage.leadSummary),
+        outgoingLinks,
+        backlinks,
     };
 }

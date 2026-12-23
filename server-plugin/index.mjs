@@ -36,12 +36,27 @@ import {
 } from '../core/doc-compiler.mjs';
 import { createVaultEmbedder, DEFAULT_TRANSFORMERS_MODEL } from '../core/embedder.mjs';
 import { convertLorebookToMarkdownNotes } from '../core/lorebook-converter.mjs';
-import { ObsidianVaultIndex, queryVaultsUnified } from '../core/vault-index.mjs';
+import {
+    composeMarkdownNote,
+    extractLinksFromNote,
+    inspectMarkdownNote,
+    normalizeLookupKey,
+} from '../core/markdown-parser.mjs';
+import { buildPageLookupMaps, ObsidianVaultIndex, queryVaultNeighborsUnified, queryVaultsUnified, readVaultPageUnified } from '../core/vault-index.mjs';
+
+export const PLUGIN_VERSION = '1.4.0';
+
+export const PLUGIN_CAPABILITIES = Object.freeze({
+    agentTools: true,
+    noteWorkbench: true,
+    noteMerge: true,
+    pinnedNotes: true,
+});
 
 export const info = {
     id: 'st-vault-rag',
     name: 'RavenVault',
-    description: 'RavenVault — Passive 4-Signal Obsidian Markdown Wiki-RAG (Gazetteer + SQLite FTS5 BM25 + CPU ONNX + 1-Hop Wikilinks)',
+    description: 'RavenVault — Passive 4-Signal Markdown Wiki-RAG (Gazetteer + SQLite FTS5 BM25 + CPU ONNX + 1-Hop Wikilinks)',
 };
 
 const SAFE_VAULT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -897,6 +912,155 @@ async function withVaultIndex(req, options, fn) {
     }
 }
 
+function validateTierItems(req, rawItems) {
+    const validatedItems = rawItems.map((item, idxPos) => {
+        if (!item || typeof item !== 'object') {
+            const err = new Error(`Invalid tier entry at index ${idxPos}.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        const tier = String(item.tier ?? '').trim();
+        if (!Object.prototype.hasOwnProperty.call(TIER_PRECEDENCE, tier)) {
+            const err = new Error(`Invalid tier '${tier}' at index ${idxPos}. Expected global, character, group, or chat.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        const vaultId = String(item.vaultId ?? '').trim();
+        const externalPath = String(item.externalPath ?? '').trim();
+        if (!vaultId && !externalPath) {
+            const err = new Error(`Tier '${tier}' at index ${idxPos} must provide non-empty vaultId or externalPath.`);
+            err.statusCode = 400;
+            throw err;
+        }
+        return {
+            tier,
+            precedence: TIER_PRECEDENCE[tier],
+            idxPos,
+            vaultId,
+            externalPath,
+            embedderMode: item.embedderMode ?? req.body?.embedderMode,
+            embedderModel: item.embedderModel ?? req.body?.embedderModel,
+            embedderApiUrl: item.embedderApiUrl ?? req.body?.embedderApiUrl,
+            embedderSecretKey: item.embedderSecretKey ?? req.body?.embedderSecretKey,
+        };
+    });
+    validatedItems.sort((a, b) => (b.precedence - a.precedence) || (a.idxPos - b.idxPos));
+    return validatedItems;
+}
+
+async function withResolvedTierIndexes(req, rawItems, fn) {
+    const validatedItems = validateTierItems(req, rawItems);
+    const tierSpecs = [];
+    const seenDbPaths = new Set();
+    for (const item of validatedItems) {
+        const emb = await resolveEmbedderOptions(req, {
+            embedderMode: item.embedderMode,
+            embedderModel: item.embedderModel,
+            embedderApiUrl: item.embedderApiUrl,
+            embedderSecretKey: item.embedderSecretKey,
+        });
+        const resolved = await resolveVaultPaths(req, item.vaultId, item.externalPath);
+        if (seenDbPaths.has(resolved.dbPath)) {
+            continue;
+        }
+        seenDbPaths.add(resolved.dbPath);
+        tierSpecs.push({ tier: item.tier, resolved, emb });
+    }
+
+    // Acquire unique dbPath leases in deterministic sorted dbPath order to prevent lock-ordering cycles.
+    const acquireOrder = [...tierSpecs].sort((a, b) => a.resolved.dbPath.localeCompare(b.resolved.dbPath));
+    const leasesByDbPath = new Map();
+    try {
+        for (const spec of acquireOrder) {
+            const lease = await acquireVaultIndexWithResolved(req, spec.resolved, spec.emb);
+            leasesByDbPath.set(spec.resolved.dbPath, lease);
+        }
+
+        const activeTiers = [];
+        for (const spec of tierSpecs) {
+            const lease = leasesByDbPath.get(spec.resolved.dbPath);
+            const metaPath = await getVaultMetaPath(req, spec.resolved.vaultId);
+            const meta = await readVaultMeta(metaPath);
+            activeTiers.push({
+                tier: spec.tier,
+                vaultId: spec.resolved.vaultId,
+                index: lease.idx,
+                disabledRelPaths: meta.disabledRelPaths,
+                pinnedRelPaths: meta.pinnedRelPaths,
+                unpinnedRelPaths: meta.unpinnedRelPaths,
+            });
+        }
+
+        return await fn(activeTiers);
+    } finally {
+        for (const lease of leasesByDbPath.values()) {
+            lease.release();
+        }
+    }
+}
+
+function parseOptionalStringArg(val, fieldName) {
+    if (val === undefined) return '';
+    if (typeof val !== 'string') {
+        const err = new Error(`${fieldName} must be a string when provided.`);
+        err.statusCode = 400;
+        throw err;
+    }
+    return val;
+}
+
+function parseOptionalCharacterMode(val) {
+    if (val === undefined) return 'character';
+    if (typeof val !== 'string') {
+        const err = new Error("characterMode must be 'character' or 'world_narrator'.");
+        err.statusCode = 400;
+        throw err;
+    }
+    const trimmed = val.trim();
+    if (trimmed !== 'character' && trimmed !== 'world_narrator') {
+        const err = new Error(`Invalid characterMode '${val}'. Expected 'character' or 'world_narrator'.`);
+        err.statusCode = 400;
+        throw err;
+    }
+    return trimmed;
+}
+
+function parseOptionalPositiveNumberArg(val, fieldName, { defaultVal, min, max }) {
+    if (val === undefined) return defaultVal;
+    if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+        const err = new Error(`${fieldName} must be a positive finite number when provided.`);
+        err.statusCode = 400;
+        throw err;
+    }
+    return Math.min(max, Math.max(min, Math.floor(val)));
+}
+
+function parseAgentTiersInput(body) {
+    if (body?.tiers !== undefined) {
+        if (!Array.isArray(body.tiers)) {
+            const err = new Error('tiers must be an array when provided.');
+            err.statusCode = 400;
+            throw err;
+        }
+        return body.tiers;
+    }
+    if (body?.vaultId !== undefined && typeof body.vaultId !== 'string') {
+        const err = new Error('vaultId must be a string when provided.');
+        err.statusCode = 400;
+        throw err;
+    }
+    if (body?.externalPath !== undefined && typeof body.externalPath !== 'string') {
+        const err = new Error('externalPath must be a string when provided.');
+        err.statusCode = 400;
+        throw err;
+    }
+    return [{
+        tier: 'global',
+        vaultId: String(body?.vaultId || 'default').trim(),
+        externalPath: String(body?.externalPath ?? '').trim(),
+    }];
+}
+
 async function validateNotePath(vaultDir, rawRelPath, { mustExist = false } = {}) {
     const rawStr = String(rawRelPath ?? '');
     if (/[\x00-\x1f\x7f]/.test(rawStr)) {
@@ -1306,6 +1470,8 @@ export async function init(router) {
             res.json({
                 ok: true,
                 pluginId: info.id,
+                pluginVersion: PLUGIN_VERSION,
+                capabilities: PLUGIN_CAPABILITIES,
                 vaults,
                 activeIndexes,
                 totalNotes,
@@ -1426,6 +1592,58 @@ export async function init(router) {
         }
     });
 
+    function parseStringArrayJson(rawJson) {
+        if (typeof rawJson !== 'string' || !rawJson.trim()) return [];
+        try {
+            const parsed = JSON.parse(rawJson);
+            if (!Array.isArray(parsed)) return [];
+            return parsed
+                .map(v => (typeof v === 'string' ? v.trim() : ''))
+                .filter(Boolean);
+        } catch {
+            return [];
+        }
+    }
+
+    function buildVaultBrowserFtsQuery(rawQuery) {
+        const tokens = [...String(rawQuery ?? '').matchAll(/[\p{L}\p{N}]+/gu)]
+            .map(m => m[0].toLowerCase())
+            .filter(Boolean)
+            .slice(0, 12);
+        if (tokens.length === 0) return '';
+        return tokens.map(tok => `"${tok}"*`).join(' AND ');
+    }
+
+    function formatBodySearchSnippet(rawBody, rawQuery, ftsSnippet = '') {
+        const cleanLine = text => String(text ?? '')
+            .replace(/```[\s\S]*?```/g, ' ')
+            .replace(/^#{1,6}\s+/gm, '')
+            .replace(/[*_`~]+/g, '')
+            .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+            .replace(/\[\[([^\]]+)\]\]/g, '$1')
+            .replace(/\s+/g, ' ')
+            .trim();
+
+        const cleanedFts = cleanLine(ftsSnippet);
+        const bodyClean = cleanLine(rawBody);
+        const needle = String(rawQuery ?? '').trim().toLowerCase();
+        if (bodyClean && needle) {
+            const idxPos = bodyClean.toLowerCase().indexOf(needle);
+            if (idxPos >= 0) {
+                const start = Math.max(0, idxPos - 36);
+                const end = Math.min(bodyClean.length, idxPos + needle.length + 64);
+                const prefix = start > 0 ? '\u2026' : '';
+                const suffix = end < bodyClean.length ? '\u2026' : '';
+                return `${prefix}${bodyClean.slice(start, end).trim()}${suffix}`;
+            }
+        }
+        if (cleanedFts) {
+            return cleanedFts.length > 120 ? `${cleanedFts.slice(0, 117).trim()}\u2026` : cleanedFts;
+        }
+        if (!bodyClean) return '';
+        return bodyClean.length > 120 ? `${bodyClean.slice(0, 117).trim()}\u2026` : bodyClean;
+    }
+
     router.post('/notes/list', async (req, res) => {
         try {
             const payload = await withVaultIndex(
@@ -1444,6 +1662,8 @@ export async function init(router) {
                                 p.rel_path,
                                 p.title,
                                 p.entity_type,
+                                p.aliases_json,
+                                p.tags_json,
                                 p.visibility,
                                 p.lead_summary,
                                 p.rag_enabled,
@@ -1460,20 +1680,36 @@ export async function init(router) {
                     const disabledSet = new Set(meta.disabledRelPaths);
                     const pinnedSet = new Set(meta.pinnedRelPaths);
                     const unpinnedSet = new Set(meta.unpinnedRelPaths);
+                    const mtimes = await Promise.all(
+                        rawNotes.map(async row => {
+                            try {
+                                const st = await lstat(path.join(idx.vaultDir, row.rel_path));
+                                return Math.max(0, Math.round(Number(st.mtimeMs) || 0));
+                            } catch {
+                                return 0;
+                            }
+                        }),
+                    );
                     let pinnedNoteCount = 0;
                     let pinnedTokenEstimate = 0;
-                    const notes = rawNotes.map(row => {
+                    const notes = rawNotes.map((row, rowIdx) => {
                         const ragEnabled = Number(row.rag_enabled ?? 1) !== 0;
                         const disabled = disabledSet.has(row.rel_path);
                         const yamlConstant = Number(row.is_constant ?? 0) !== 0;
                         const pinned = pinnedSet.has(row.rel_path) || (yamlConstant && !unpinnedSet.has(row.rel_path));
                         const tokenEstimate = Math.max(0, Number(row.token_estimate ?? 0) || 0);
+                        const aliases = parseStringArrayJson(row.aliases_json);
+                        const tags = parseStringArrayJson(row.tags_json);
+                        const mtimeMs = mtimes[rowIdx] ?? 0;
                         if (ragEnabled && !disabled && pinned) {
                             pinnedNoteCount += 1;
                             pinnedTokenEstimate += tokenEstimate;
                         }
                         return {
                             ...row,
+                            aliases,
+                            tags,
+                            mtimeMs,
                             token_estimate: tokenEstimate,
                             tokenEstimate,
                             ragEnabled,
@@ -1498,6 +1734,104 @@ export async function init(router) {
             res.json(payload);
         } catch (err) {
             sendError(res, err);
+        }
+    });
+
+    router.post('/notes/search', async (req, res) => {
+        try {
+            const rawQuery = String(req.body?.query ?? '').trim().slice(0, 240);
+            if (rawQuery.length < 2) {
+                return res.json({
+                    ok: true,
+                    vaultId: String(req.body?.vaultId ?? ''),
+                    query: rawQuery,
+                    matches: [],
+                });
+            }
+            const payload = await withVaultIndex(
+                req,
+                {
+                    vaultId: req.body?.vaultId,
+                    externalPath: req.body?.externalPath,
+                    ...extractEmbedderPayload(req.body),
+                },
+                async ({ idx, resolved }) => {
+                    await idx.ensureFresh();
+                    const byRelPath = new Map();
+                    const ftsExpr = buildVaultBrowserFtsQuery(rawQuery);
+                    if (ftsExpr) {
+                        const ftsRows = idx.db
+                            .prepare(`
+                                SELECT
+                                    p.rel_path,
+                                    s.heading_path,
+                                    s.raw_body,
+                                    snippet(sections_fts, 4, '', '', '\u2026', 14) AS fts_snippet,
+                                    (-bm25(sections_fts, 0.0, 4.0, 3.0, 2.0, 1.5)) AS fts_score
+                                FROM sections_fts
+                                JOIN sections s ON s.section_id = sections_fts.section_id
+                                JOIN pages p ON p.page_id = s.page_id
+                                WHERE sections_fts MATCH ?
+                                ORDER BY bm25(sections_fts, 0.0, 4.0, 3.0, 2.0, 1.5) ASC
+                                LIMIT 200
+                            `)
+                            .all(ftsExpr);
+                        for (const row of ftsRows) {
+                            const rel = String(row.rel_path ?? '');
+                            if (!rel) continue;
+                            const score = Math.max(0.05, Number(row.fts_score ?? 0) || 0.05);
+                            const prev = byRelPath.get(rel);
+                            if (!prev || score > prev.score) {
+                                byRelPath.set(rel, {
+                                    rel_path: rel,
+                                    score: Number(score.toFixed(4)),
+                                    heading_path: String(row.heading_path ?? ''),
+                                    snippet: formatBodySearchSnippet(row.raw_body, rawQuery, row.fts_snippet),
+                                });
+                            }
+                        }
+                    }
+
+                    const lowerNeedle = rawQuery.toLowerCase();
+                    const substrRows = idx.db
+                        .prepare(`
+                            SELECT
+                                p.rel_path,
+                                s.heading_path,
+                                s.raw_body
+                            FROM sections s
+                            JOIN pages p ON p.page_id = s.page_id
+                            WHERE INSTR(LOWER(s.raw_body), ?) > 0
+                               OR INSTR(LOWER(s.heading_path), ?) > 0
+                            ORDER BY s.section_ord ASC
+                            LIMIT 200
+                        `)
+                        .all(lowerNeedle, lowerNeedle);
+                    for (const row of substrRows) {
+                        const rel = String(row.rel_path ?? '');
+                        if (!rel || byRelPath.has(rel)) continue;
+                        byRelPath.set(rel, {
+                            rel_path: rel,
+                            score: 1.0,
+                            heading_path: String(row.heading_path ?? ''),
+                            snippet: formatBodySearchSnippet(row.raw_body, rawQuery, ''),
+                        });
+                    }
+
+                    const matches = [...byRelPath.values()].sort(
+                        (a, b) => b.score - a.score || a.rel_path.localeCompare(b.rel_path),
+                    );
+                    return {
+                        ok: true,
+                        vaultId: resolved.vaultId,
+                        query: rawQuery,
+                        matches,
+                    };
+                },
+            );
+            return res.json(payload);
+        } catch (err) {
+            return sendError(res, err);
         }
     });
 
@@ -1649,6 +1983,222 @@ export async function init(router) {
         }
     });
 
+    function extractFirstH1OutsideFences(markdown) {
+        const lines = String(markdown ?? '').split('\n');
+        let inFence = false;
+        let fenceChar = '';
+        let fenceLen = 0;
+        for (const line of lines) {
+            if (!inFence) {
+                const open = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+                if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+                    inFence = true;
+                    fenceChar = open[1][0];
+                    fenceLen = open[1].length;
+                    continue;
+                }
+                const h1 = line.match(/^#\s+(.+?)\s*$/);
+                if (h1) return h1[1].trim();
+            } else {
+                const close = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+                if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+                    inFence = false;
+                    fenceChar = '';
+                    fenceLen = 0;
+                }
+            }
+        }
+        return '';
+    }
+
+    router.post('/notes/inspect', async (req, res) => {
+        try {
+            const rawBodyContent = req.body?.content;
+            if (rawBodyContent !== undefined && rawBodyContent !== null && typeof rawBodyContent !== 'string') {
+                return res.status(400).json({ ok: false, error: 'content must be a string when provided.' });
+            }
+
+            const payload = await withVaultIndex(
+                req,
+                {
+                    vaultId: req.body?.vaultId,
+                    externalPath: req.body?.externalPath,
+                    ...extractEmbedderPayload(req.body),
+                },
+                async ({ idx, resolved }) => {
+                    await idx.ensureFresh();
+
+                    let cleanRel;
+                    let content;
+                    if (typeof rawBodyContent === 'string') {
+                        const rawRel = req.body?.relPath;
+                        if (rawRel !== undefined && rawRel !== null && String(rawRel).trim() !== '') {
+                            const validated = await validateNotePath(resolved.vaultDir, rawRel, { mustExist: false });
+                            cleanRel = validated.cleanRel;
+                        } else {
+                            cleanRel = 'note.md';
+                        }
+                        content = rawBodyContent;
+                    } else {
+                        const validated = await validateNotePath(resolved.vaultDir, req.body?.relPath, { mustExist: true });
+                        cleanRel = validated.cleanRel;
+                        content = await readFile(validated.targetAbs, 'utf8');
+                    }
+
+                    const parsed = inspectMarkdownNote({
+                        relPath: cleanRel,
+                        content,
+                        maxSectionTokens: idx.maxSectionTokens,
+                        candidateHostDirs: idx.candidateHostDirs,
+                    });
+
+                    const pageRows = idx.db.prepare(`
+                        SELECT page_id, rel_path, title, title_key, entity_type, aliases_json, visibility
+                        FROM pages
+                        ORDER BY rel_path ASC
+                    `).all();
+                    const mappedPages = pageRows.map(row => ({
+                        pageId: row.page_id,
+                        relPath: row.rel_path,
+                        title: row.title,
+                        titleKey: row.title_key,
+                        entityType: row.entity_type,
+                        aliases: parseStringArrayJson(row.aliases_json),
+                        visibility: row.visibility,
+                    }));
+                    const { byId, byLookupKey } = buildPageLookupMaps(mappedPages);
+                    const vaultTargets = mappedPages.map(p => ({
+                        relPath: p.relPath,
+                        title: p.title,
+                        entityType: p.entityType,
+                        aliases: p.aliases,
+                        visibility: p.visibility,
+                    }));
+
+                    const fmForLinks = { ...parsed.properties.extraProperties };
+                    for (const rel of parsed.properties.relations) {
+                        const wrapped = `[[${rel.target}]]`;
+                        if (Object.prototype.hasOwnProperty.call(fmForLinks, rel.predicate)) {
+                            const existing = fmForLinks[rel.predicate];
+                            fmForLinks[rel.predicate] = Array.isArray(existing) ? [...existing, wrapped] : [existing, wrapped];
+                        } else {
+                            fmForLinks[rel.predicate] = wrapped;
+                        }
+                    }
+                    const rawOutgoing = extractLinksFromNote(fmForLinks, parsed.body);
+                    const outgoingLinks = rawOutgoing.map(link => {
+                        const targetPage = byLookupKey.get(link.targetKey) ?? null;
+                        return {
+                            targetRaw: link.targetRaw,
+                            targetKey: link.targetKey,
+                            relationType: link.relationType,
+                            resolved: Boolean(targetPage),
+                            targetRelPath: targetPage?.relPath ?? null,
+                            targetTitle: targetPage?.title ?? null,
+                            targetEntityType: targetPage?.entityType ?? null,
+                        };
+                    });
+
+                    const fileStem = path.basename(cleanRel, '.md');
+                    const effectiveTitle = String(
+                        parsed.properties.title || extractFirstH1OutsideFences(parsed.body) || fileStem,
+                    ).trim() || fileStem;
+                    const targetKeys = new Set();
+                    const addTargetKey = raw => {
+                        const k = normalizeLookupKey(raw);
+                        if (k) targetKeys.add(k);
+                    };
+                    addTargetKey(effectiveTitle);
+                    addTargetKey(cleanRel);
+                    addTargetKey(parsed.properties.id);
+                    for (const alias of parsed.properties.aliases) {
+                        addTargetKey(alias);
+                    }
+                    const indexedRow = mappedPages.find(p => p.relPath === cleanRel);
+                    if (indexedRow) {
+                        addTargetKey(indexedRow.pageId);
+                        if (indexedRow.titleKey) targetKeys.add(indexedRow.titleKey);
+                        for (const alias of indexedRow.aliases) {
+                            addTargetKey(alias);
+                        }
+                    }
+
+                    const backlinks = [];
+                    if (targetKeys.size > 0) {
+                        const keysArr = [...targetKeys];
+                        const placeholders = keysArr.map(() => '?').join(', ');
+                        const linkRows = idx.db.prepare(`
+                            SELECT from_page_id, relation_type
+                            FROM page_links
+                            WHERE to_target_key IN (${placeholders})
+                        `).all(...keysArr);
+                        const seenBacklinks = new Set();
+                        for (const linkRow of linkRows) {
+                            const fromPage = byId.get(linkRow.from_page_id);
+                            if (!fromPage || fromPage.relPath === cleanRel) continue;
+                            const relType = String(linkRow.relation_type || 'mentions');
+                            const dedupeKey = `${fromPage.relPath}::${relType}`;
+                            if (seenBacklinks.has(dedupeKey)) continue;
+                            seenBacklinks.add(dedupeKey);
+                            backlinks.push({
+                                relPath: fromPage.relPath,
+                                title: fromPage.title,
+                                entityType: fromPage.entityType,
+                                relationType: relType,
+                            });
+                        }
+                        backlinks.sort((a, b) => a.relPath.localeCompare(b.relPath) || a.relationType.localeCompare(b.relationType));
+                    }
+
+                    return {
+                        ok: true,
+                        vaultId: resolved.vaultId,
+                        relPath: cleanRel,
+                        content,
+                        parsed,
+                        outgoingLinks,
+                        backlinks,
+                        vaultTargets,
+                    };
+                },
+            );
+            return res.json(payload);
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/notes/compose', async (req, res) => {
+        try {
+            const rawExisting = req.body?.existingRawContent;
+            if (rawExisting !== undefined && typeof rawExisting !== 'string') {
+                return res.status(400).json({ ok: false, error: 'existingRawContent must be a string when provided.' });
+            }
+            const rawProps = req.body?.properties;
+            if (rawProps !== undefined && (rawProps === null || typeof rawProps !== 'object' || Array.isArray(rawProps))) {
+                return res.status(400).json({ ok: false, error: 'properties must be a plain object when provided.' });
+            }
+            const rawBody = req.body?.body;
+            if (rawBody !== undefined && typeof rawBody !== 'string') {
+                return res.status(400).json({ ok: false, error: 'body must be a string when provided.' });
+            }
+
+            const result = composeMarkdownNote({
+                existingRawContent: rawExisting ?? '',
+                properties: rawProps ?? {},
+                body: rawBody ?? '',
+                candidateHostDirs: [process.cwd()],
+            });
+            return res.json({
+                ok: true,
+                content: result.content,
+                parsed: result.parsed,
+            });
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
     router.post('/notes/upsert', async (req, res) => {
         try {
             const notes = Array.isArray(req.body?.notes)
@@ -1746,6 +2296,13 @@ export async function init(router) {
 
     router.post('/query', async (req, res) => {
         try {
+            if (req.body?.knowerContextText !== undefined && typeof req.body.knowerContextText !== 'string') {
+                return res.status(400).json({ ok: false, error: 'knowerContextText must be a string when provided.' });
+            }
+            if (req.body?.includeConstant !== undefined && typeof req.body.includeConstant !== 'boolean') {
+                return res.status(400).json({ ok: false, error: 'includeConstant must be a boolean when provided.' });
+            }
+
             const queryArgs = {
                 queryText: req.body?.queryText ?? '',
                 latestTurnText: req.body?.latestTurnText ?? '',
@@ -1756,6 +2313,12 @@ export async function init(router) {
                 maxPrimarySections: Number(req.body?.maxPrimarySections) > 0 ? Number(req.body.maxPrimarySections) : 5,
                 expandHops: req.body?.expandHops === false || Number(req.body?.expandHops) === 0 ? 0 : 1,
             };
+            if (typeof req.body?.knowerContextText === 'string') {
+                queryArgs.knowerContextText = req.body.knowerContextText;
+            }
+            if (typeof req.body?.includeConstant === 'boolean') {
+                queryArgs.includeConstant = req.body.includeConstant;
+            }
 
             if (req.body?.tiers === undefined) {
                 const payload = await withVaultIndex(
@@ -1817,81 +2380,7 @@ export async function init(router) {
                 });
             }
 
-            const validatedItems = req.body.tiers.map((item, idxPos) => {
-                if (!item || typeof item !== 'object') {
-                    const err = new Error(`Invalid tier entry at index ${idxPos}.`);
-                    err.statusCode = 400;
-                    throw err;
-                }
-                const tier = String(item.tier ?? '').trim();
-                if (!Object.prototype.hasOwnProperty.call(TIER_PRECEDENCE, tier)) {
-                    const err = new Error(`Invalid tier '${tier}' at index ${idxPos}. Expected global, character, group, or chat.`);
-                    err.statusCode = 400;
-                    throw err;
-                }
-                const vaultId = String(item.vaultId ?? '').trim();
-                const externalPath = String(item.externalPath ?? '').trim();
-                if (!vaultId && !externalPath) {
-                    const err = new Error(`Tier '${tier}' at index ${idxPos} must provide non-empty vaultId or externalPath.`);
-                    err.statusCode = 400;
-                    throw err;
-                }
-                return {
-                    tier,
-                    precedence: TIER_PRECEDENCE[tier],
-                    idxPos,
-                    vaultId,
-                    externalPath,
-                    embedderMode: item.embedderMode ?? req.body?.embedderMode,
-                    embedderModel: item.embedderModel ?? req.body?.embedderModel,
-                    embedderApiUrl: item.embedderApiUrl ?? req.body?.embedderApiUrl,
-                    embedderSecretKey: item.embedderSecretKey ?? req.body?.embedderSecretKey,
-                };
-            });
-
-            validatedItems.sort((a, b) => (b.precedence - a.precedence) || (a.idxPos - b.idxPos));
-
-            const tierSpecs = [];
-            const seenDbPaths = new Set();
-            for (const item of validatedItems) {
-                const emb = await resolveEmbedderOptions(req, {
-                    embedderMode: item.embedderMode,
-                    embedderModel: item.embedderModel,
-                    embedderApiUrl: item.embedderApiUrl,
-                    embedderSecretKey: item.embedderSecretKey,
-                });
-                const resolved = await resolveVaultPaths(req, item.vaultId, item.externalPath);
-                if (seenDbPaths.has(resolved.dbPath)) {
-                    continue;
-                }
-                seenDbPaths.add(resolved.dbPath);
-                tierSpecs.push({ tier: item.tier, resolved, emb });
-            }
-
-            // Acquire unique dbPath leases in deterministic sorted dbPath order to prevent lock-ordering cycles.
-            const acquireOrder = [...tierSpecs].sort((a, b) => a.resolved.dbPath.localeCompare(b.resolved.dbPath));
-            const leasesByDbPath = new Map();
-            try {
-                for (const spec of acquireOrder) {
-                    const lease = await acquireVaultIndexWithResolved(req, spec.resolved, spec.emb);
-                    leasesByDbPath.set(spec.resolved.dbPath, lease);
-                }
-
-                const activeTiers = [];
-                for (const spec of tierSpecs) {
-                    const lease = leasesByDbPath.get(spec.resolved.dbPath);
-                    const metaPath = await getVaultMetaPath(req, spec.resolved.vaultId);
-                    const meta = await readVaultMeta(metaPath);
-                    activeTiers.push({
-                        tier: spec.tier,
-                        vaultId: spec.resolved.vaultId,
-                        index: lease.idx,
-                        disabledRelPaths: meta.disabledRelPaths,
-                        pinnedRelPaths: meta.pinnedRelPaths,
-                        unpinnedRelPaths: meta.unpinnedRelPaths,
-                    });
-                }
-
+            const payload = await withResolvedTierIndexes(req, req.body.tiers, async activeTiers => {
                 const result = await queryVaultsUnified({
                     tiers: activeTiers,
                     ...queryArgs,
@@ -1909,18 +2398,99 @@ export async function init(router) {
                         relPath: relByTierAndPage.get(`${hit.vaultId}::${hit.pageId}`) ?? '',
                     }))
                     : [];
-                return res.json({
+                return {
                     ok: true,
                     vaultIds: activeTiers.map(t => t.vaultId),
                     tiers: activeTiers.map(t => ({ tier: t.tier, vaultId: t.vaultId })),
                     ...result,
                     hits,
-                });
-            } finally {
-                for (const lease of leasesByDbPath.values()) {
-                    lease.release();
-                }
+                };
+            });
+            return res.json(payload);
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/agent/read-page', async (req, res) => {
+        try {
+            const rawTarget = req.body?.target;
+            if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
+                return res.status(400).json({ ok: false, error: 'target must be a non-empty string.' });
             }
+            const heading = parseOptionalStringArg(req.body?.heading, 'heading');
+            const tokenBudget = parseOptionalPositiveNumberArg(req.body?.tokenBudget, 'tokenBudget', {
+                defaultVal: 600,
+                min: 80,
+                max: 2500,
+            });
+            const activeCharacter = parseOptionalStringArg(req.body?.activeCharacter, 'activeCharacter');
+            const characterMode = parseOptionalCharacterMode(req.body?.characterMode);
+            const knowerContextText = parseOptionalStringArg(req.body?.knowerContextText, 'knowerContextText');
+            const rawTiers = parseAgentTiersInput(req.body);
+
+            if (rawTiers.length === 0) {
+                return res.json({ ok: true, found: false });
+            }
+
+            const result = await withResolvedTierIndexes(req, rawTiers, activeTiers => readVaultPageUnified({
+                tiers: activeTiers,
+                target: rawTarget,
+                heading,
+                activeCharacter,
+                characterMode,
+                knowerContextText,
+                tokenBudget,
+            }));
+            return res.json({ ok: true, ...result });
+        } catch (err) {
+            return sendError(res, err);
+        }
+    });
+
+    router.post('/agent/neighbors', async (req, res) => {
+        try {
+            const rawTarget = req.body?.target;
+            if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
+                return res.status(400).json({ ok: false, error: 'target must be a non-empty string.' });
+            }
+            let direction = 'both';
+            if (req.body?.direction !== undefined) {
+                if (typeof req.body.direction !== 'string') {
+                    return res.status(400).json({ ok: false, error: "direction must be 'both', 'outgoing', 'backlinks', or 'incoming'." });
+                }
+                const normDir = req.body.direction.trim().toLowerCase();
+                if (normDir !== 'both' && normDir !== 'outgoing' && normDir !== 'backlinks' && normDir !== 'incoming') {
+                    return res.status(400).json({ ok: false, error: `Invalid direction '${req.body.direction}'. Allowed values: 'both', 'outgoing', 'backlinks', 'incoming'.` });
+                }
+                direction = normDir;
+            }
+            const relationType = parseOptionalStringArg(req.body?.relationType, 'relationType');
+            const limit = parseOptionalPositiveNumberArg(req.body?.limit, 'limit', {
+                defaultVal: 25,
+                min: 1,
+                max: 100,
+            });
+            const activeCharacter = parseOptionalStringArg(req.body?.activeCharacter, 'activeCharacter');
+            const characterMode = parseOptionalCharacterMode(req.body?.characterMode);
+            const knowerContextText = parseOptionalStringArg(req.body?.knowerContextText, 'knowerContextText');
+            const rawTiers = parseAgentTiersInput(req.body);
+
+            if (rawTiers.length === 0) {
+                return res.json({ ok: true, found: false });
+            }
+
+            const result = await withResolvedTierIndexes(req, rawTiers, activeTiers => queryVaultNeighborsUnified({
+                tiers: activeTiers,
+                target: rawTarget,
+                direction,
+                relationType,
+                activeCharacter,
+                characterMode,
+                knowerContextText,
+                limit,
+            }));
+            return res.json({ ok: true, ...result });
         } catch (err) {
             return sendError(res, err);
         }
