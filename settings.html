@@ -1,0 +1,343 @@
+<div class="st-vault-rag-settings">
+    <div class="inline-drawer">
+        <div class="inline-drawer-toggle inline-drawer-header">
+            <b>RavenVault (v1.4.1)</b>
+            <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        </div>
+        <div class="inline-drawer-content">
+            <div class="flex-container flexFlowColumn gap5px st-vault-rag-drawer-body">
+                <!-- Disconnected State Slot (hydrated by createWalkthroughView in molecules.js) -->
+                <div id="st_vault_rag_setup_walkthrough" class="st-vault-rag-card st-vault-rag-walkthrough" hidden></div>
+
+                <div id="st_vault_rag_connected_view" class="flex-container flexFlowColumn gap5px">
+                <!-- Null-State Hero Slot (hydrated by createOnboardingCard when 0 vaults or 0 total notes) -->
+                <div id="st_vault_rag_empty_onboarding" class="st-vault-rag-card st-vault-rag-onboarding-hero" hidden></div>
+
+                <!-- Chunk 1: Status & Control -->
+                <div id="st_vault_rag_status_card" class="st-vault-rag-card st-vault-rag-status-card">
+                    <div class="st-vault-rag-status-header">
+                        <label class="checkbox_label st-vault-rag-master-toggle" for="st_vault_rag_enabled" title="Automatically pulls relevant Markdown notes into chat without changing your chat history.">
+                            <input id="st_vault_rag_enabled" type="checkbox" />
+                            <span>Enable RavenVault</span>
+                        </label>
+                        <div id="st_vault_rag_target_indicator" class="st-vault-rag-target-indicator" data-tone="neutral" role="status" aria-live="polite">
+                            Paused
+                        </div>
+                    </div>
+                    <small class="st-vault-rag-hint">
+                        Passive Markdown Wiki-RAG · never alters chat history.
+                    </small>
+                    <small id="st_vault_rag_status_line" class="st-vault-rag-status" data-tone="neutral" role="status" aria-live="polite">
+                        Vault status: checking...
+                    </small>
+                </div>
+
+                <!-- Chunk 2: Your Vault & Content -->
+                <div id="st_vault_rag_vault_card" class="st-vault-rag-card">
+                    <div class="rv-section-header">
+                        <div class="st-vault-rag-card-title">Your Vault &amp; Content</div>
+                    </div>
+                    <div class="st-vault-rag-field-row rv-field" title="Primary worldbuilding vault used across all characters and chats.">
+                        <label for="st_vault_rag_vault_id" class="st-vault-rag-field-label st-vault-rag-label-with-badge">
+                            <span>Active Vault:</span>
+                            <span id="st_vault_rag_active_vault_count" class="rv-badge st-vault-rag-count-badge" data-tone="neutral" hidden>0 notes</span>
+                        </label>
+                        <span class="st-vault-rag-select-wrap st-vault-rag-field-control rv-field-control">
+                            <select id="st_vault_rag_vault_id" class="text_pole st-vault-rag-select-native"></select>
+                            <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                        </span>
+                    </div>
+
+                    <div id="st_vault_rag_external_path_row" class="st-vault-rag-external-path-row" hidden>
+                        <small id="st_vault_rag_external_path_text" class="st-vault-rag-external-path-text"></small>
+                        <button id="st_vault_rag_clear_external_path_btn" type="button" class="menu_button st-vault-rag-mini-btn" data-variant="outline" data-size="xs" title="Clear external folder override and return to managed vaults">Clear</button>
+                    </div>
+
+                    <div class="st-vault-rag-action-row">
+                        <button id="st_vault_rag_manage_btn" type="button" class="menu_button st-vault-rag-primary-btn" data-variant="primary" data-size="md" title="Open RavenVault Manager to browse, edit, import, and organize notes">
+                            <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
+                            <span>Open Vault Manager</span>
+                        </button>
+                        <button id="st_vault_rag_sync_btn" type="button" class="menu_button st-vault-rag-secondary-btn" data-variant="secondary" data-size="md" title="Re-index active vault files now">
+                            <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
+                            <span>Sync</span>
+                        </button>
+                    </div>
+
+                    <small id="st_vault_rag_pinned_context_notice" class="st-vault-rag-pinned-notice" data-tone="neutral" role="status" aria-live="polite" hidden></small>
+
+                    <details id="st_vault_rag_overrides_details" class="st-vault-rag-inline-details">
+                        <summary id="st_vault_rag_overrides_summary" class="st-vault-rag-inline-summary">
+                            <i class="fa-solid fa-chevron-right st-vault-rag-inline-caret" aria-hidden="true"></i>
+                            <span>Character &amp; Chat Overrides</span>
+                            <span id="st_vault_rag_overrides_badge" class="rv-badge" data-tone="neutral">Optional</span>
+                        </summary>
+                        <div class="st-vault-rag-inline-details-body">
+                            <div class="st-vault-rag-field-row rv-field">
+                                <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                    <label id="st_vault_rag_scope_label" for="st_vault_rag_scope_vault_id">Character Vault:</label>
+                                    <button type="button" class="st-vault-rag-info-tip" data-tooltip="Dedicated vault for the active character or group chat. Overrides Active Vault on matching entries." aria-label="Help: Character Vault">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <span class="st-vault-rag-select-wrap st-vault-rag-field-control rv-field-control">
+                                    <select id="st_vault_rag_scope_vault_id" class="text_pole st-vault-rag-select-native"></select>
+                                    <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                                </span>
+                            </div>
+                            <small id="st_vault_rag_scope_hint" class="st-vault-rag-hint" hidden>
+                                Open a character or group chat to bind a dedicated vault.
+                            </small>
+
+                            <div class="st-vault-rag-field-row rv-field">
+                                <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                    <label for="st_vault_rag_chat_vault_id">Chat Override:</label>
+                                    <button type="button" class="st-vault-rag-info-tip" data-tooltip="Optional vault used only in this chat session (highest priority)." aria-label="Help: Chat Override">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <span class="st-vault-rag-select-wrap st-vault-rag-field-control rv-field-control">
+                                    <select id="st_vault_rag_chat_vault_id" class="text_pole st-vault-rag-select-native"></select>
+                                    <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                                </span>
+                            </div>
+                        </div>
+                    </details>
+                </div>
+
+                <!-- Chunk 3: Import & Add Lore (Elevated outside Advanced; slots hydrated by molecules.js) -->
+                <details id="st_vault_rag_import_details" class="st-vault-rag-details">
+                    <summary id="st_vault_rag_import_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
+                        <span>Import &amp; Add Lore</span>
+                    </summary>
+                    <div class="st-vault-rag-advanced-body">
+                        <div id="st_vault_rag_drawer_import_slot"></div>
+
+                        <details id="st_vault_rag_drawer_compiler_details" class="st-vault-rag-inline-details">
+                            <summary id="st_vault_rag_drawer_compiler_summary" class="st-vault-rag-inline-summary">
+                                <i class="fa-solid fa-chevron-right st-vault-rag-inline-caret" aria-hidden="true"></i>
+                                <span>AI Wiki Builder</span>
+                                <span class="st-vault-rag-disclosure-tag">Optional · LLM</span>
+                            </summary>
+                            <div class="st-vault-rag-inline-details-body">
+                                <div id="st_vault_rag_compiler_card" class="st-vault-rag-subsection"></div>
+                            </div>
+                        </details>
+                    </div>
+                </details>
+
+                <!-- Chunk 4: Live Retrieval Readout -->
+                <details id="st_vault_rag_preview_details" class="st-vault-rag-details">
+                    <summary id="st_vault_rag_preview_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
+                        <span>Last turn: waiting for chat...</span>
+                    </summary>
+                    <div class="st-vault-rag-advanced-body">
+                        <div id="st_vault_rag_preview_well" class="st-vault-rag-preview-well">
+                            <textarea id="st_vault_rag_last_preview" class="text_pole st-vault-rag-preview" rows="3" readonly aria-label="Last retrieved lore preview" placeholder="Last retrieved lore preview will appear here..."></textarea>
+                        </div>
+                    </div>
+                </details>
+
+                <!-- Chunk 5a: Retrieval & Privacy -->
+                <details id="st_vault_rag_retrieval_details" class="st-vault-rag-details">
+                    <summary id="st_vault_rag_retrieval_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
+                        <span>Retrieval &amp; Privacy</span>
+                    </summary>
+                    <div class="st-vault-rag-advanced-body">
+                        <div class="st-vault-rag-field-row rv-field">
+                            <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                <label for="st_vault_rag_mode">Secret Note Visibility:</label>
+                                <button type="button" class="st-vault-rag-info-tip" data-tooltip="Controls whether notes marked visibility: secret in YAML frontmatter are filtered to known_by characters or revealed to the scene." aria-label="Help: Secret Note Visibility">
+                                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                </button>
+                            </span>
+                            <span class="st-vault-rag-select-wrap st-vault-rag-field-control rv-field-control">
+                                <select id="st_vault_rag_mode" class="text_pole st-vault-rag-select-native">
+                                    <option value="character">Respect secret notes (Character view)</option>
+                                    <option value="world_narrator">Reveal all notes (World Narrator)</option>
+                                </select>
+                                <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                            </span>
+                        </div>
+
+                        <div class="st-vault-rag-field-row rv-field">
+                            <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                <label for="st_vault_rag_budget">Max Lore Budget (tokens):</label>
+                                <button type="button" class="st-vault-rag-info-tip" data-tooltip="Hard token limit for retrieved lore injected per turn (80–2500, default 800; use 450 for tight 4k–8k contexts)." aria-label="Help: Max Lore Budget">
+                                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                </button>
+                            </span>
+                            <input id="st_vault_rag_budget" type="number" class="text_pole widthUnset st-vault-rag-field-control rv-field-control" min="80" max="2500" step="25" />
+                        </div>
+
+                        <div class="st-vault-rag-field-row rv-field">
+                            <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                <label for="st_vault_rag_query_msgs">Recent Messages to Search:</label>
+                                <button type="button" class="st-vault-rag-info-tip" data-tooltip="How many recent chat messages to examine for lore context and pronoun follow-ups (1–10, default 2)." aria-label="Help: Recent Messages to Search">
+                                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                </button>
+                            </span>
+                            <input id="st_vault_rag_query_msgs" type="number" class="text_pole widthUnset st-vault-rag-field-control rv-field-control" min="1" max="10" step="1" />
+                        </div>
+
+                        <div class="st-vault-rag-toggle-row">
+                            <label class="checkbox_label" for="st_vault_rag_expand_hops">
+                                <input id="st_vault_rag_expand_hops" type="checkbox" />
+                                <span>Include linked [[wikilink]] notes</span>
+                            </label>
+                            <button type="button" class="st-vault-rag-info-tip" data-tooltip="Adds brief summaries of connected pages linked via [[wikilinks]] inside matched notes." aria-label="Help: Include linked [[wikilink]] notes">
+                                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            </button>
+                        </div>
+
+                        <div class="st-vault-rag-toggle-row">
+                            <label class="checkbox_label" for="st_vault_rag_scan_wi">
+                                <input id="st_vault_rag_scan_wi" type="checkbox" />
+                                <span>Also trigger World Info from retrieved lore</span>
+                            </label>
+                            <button type="button" class="st-vault-rag-info-tip" data-tooltip="Lets SillyTavern Lorebook keywords trigger on text inside RavenVault's injected lore block." aria-label="Help: Also trigger World Info from retrieved lore">
+                                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            </button>
+                        </div>
+
+                        <div class="st-vault-rag-toggle-row">
+                            <label class="checkbox_label" for="st_vault_rag_agent_tools">
+                                <input id="st_vault_rag_agent_tools" type="checkbox" />
+                                <span>Allow AI tool lookups (Multi-hop Function Calling)</span>
+                            </label>
+                            <button type="button" class="st-vault-rag-info-tip" data-tooltip="Opt-in: registers read-only SillyTavern function tools (vault_search, vault_read_page, vault_neighbors) for multi-hop lore lookups when tool calling is enabled. Off by default." aria-label="Help: Allow AI tool lookups">
+                                <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                            </button>
+                        </div>
+                    </div>
+                </details>
+
+                <!-- Chunk 5b: Advanced: Engine & Prompt -->
+                <details id="st_vault_rag_advanced_details" class="st-vault-rag-details">
+                    <summary id="st_vault_rag_advanced_summary" class="st-vault-rag-details-summary">
+                        <i class="fa-solid fa-chevron-right st-vault-rag-details-caret" aria-hidden="true"></i>
+                        <span>Advanced: Engine &amp; Prompt</span>
+                    </summary>
+                    <div class="st-vault-rag-advanced-body">
+                        <!-- Sub-group A: Semantic Search Engine -->
+                        <div class="st-vault-rag-subsection">
+                            <div class="rv-section-header">
+                                <div class="st-vault-rag-card-title">Semantic Search Engine</div>
+                            </div>
+                            <div class="st-vault-rag-field-row rv-field">
+                                <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                    <label for="st_vault_rag_embedder_mode">Semantic Search Engine:</label>
+                                    <button type="button" class="st-vault-rag-info-tip" data-tooltip="Choose between built-in local CPU embeddings (all-mpnet-base-v2, 0 VRAM), instant keyword-only SQLite search, or an OpenAI/Ollama /v1/embeddings API." aria-label="Help: Semantic Search Engine">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <span class="st-vault-rag-select-wrap st-vault-rag-field-control rv-field-control">
+                                    <select id="st_vault_rag_embedder_mode" class="text_pole st-vault-rag-select-native">
+                                        <option value="transformers">Built-in Local Search (0 VRAM)</option>
+                                        <option value="lexical">Keyword Only (Instant, No Model)</option>
+                                        <option value="openai">External Embeddings API (OpenAI / Ollama)</option>
+                                    </select>
+                                    <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                                </span>
+                            </div>
+
+                            <div id="st_vault_rag_openai_embedder_box" class="st-vault-rag-subpanel flex-container flexFlowColumn gap5px" hidden>
+                                <div class="st-vault-rag-field-row rv-field">
+                                    <label for="st_vault_rag_embedder_api_url" class="st-vault-rag-field-label">Endpoint URL:</label>
+                                    <input id="st_vault_rag_embedder_api_url" type="text" class="text_pole st-vault-rag-field-control rv-field-control" placeholder="http://127.0.0.1:11434/v1" />
+                                </div>
+                                <div class="st-vault-rag-field-row rv-field">
+                                    <label for="st_vault_rag_embedder_model" class="st-vault-rag-field-label">Model ID:</label>
+                                    <input id="st_vault_rag_embedder_model" type="text" class="text_pole st-vault-rag-field-control rv-field-control" placeholder="nomic-embed-text" />
+                                </div>
+                                <div class="st-vault-rag-field-row rv-field">
+                                    <label for="st_vault_rag_embedder_secret_key" class="st-vault-rag-field-label">ST Secret Key:</label>
+                                    <span class="st-vault-rag-select-wrap st-vault-rag-field-control rv-field-control">
+                                        <select id="st_vault_rag_embedder_secret_key" class="text_pole st-vault-rag-select-native">
+                                            <option value="">None (Local)</option>
+                                            <option value="api_key_openai">OpenAI Key</option>
+                                            <option value="api_key_openrouter">OpenRouter Key</option>
+                                            <option value="api_key_custom">Custom Key</option>
+                                        </select>
+                                        <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                                    </span>
+                                </div>
+                                <div class="flex-container gap5px">
+                                    <button id="st_vault_rag_test_embedder_btn" type="button" class="menu_button flex1 textAlignCenter" data-variant="secondary" data-size="sm">
+                                        <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
+                                        <span>Test Embedder</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Sub-group B: Prompt Placement & Format -->
+                        <div class="st-vault-rag-subsection">
+                            <div class="rv-section-header">
+                                <div class="st-vault-rag-card-title">Prompt Placement &amp; Format</div>
+                            </div>
+                            <div class="st-vault-rag-field-row rv-field">
+                                <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                    <label for="st_vault_rag_position">Prompt Placement:</label>
+                                    <button type="button" class="st-vault-rag-info-tip" data-tooltip="In-Chat at Depth keeps your main system prompt prefix stable across turns for fast prompt KV-caching." aria-label="Help: Prompt Placement">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <span class="st-vault-rag-select-wrap st-vault-rag-field-control rv-field-control">
+                                    <select id="st_vault_rag_position" class="text_pole st-vault-rag-select-native">
+                                        <option value="1">In-Chat at Depth (Recommended)</option>
+                                        <option value="2">Before Main Prompt</option>
+                                        <option value="0">After Main Prompt</option>
+                                    </select>
+                                    <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                                </span>
+                            </div>
+
+                            <small id="st_vault_rag_kv_warning" class="st-vault-rag-kv-warning" data-tone="warn" hidden>
+                                Heads up: placing dynamic lore Before/After Main Prompt shifts the prefix and invalidates prompt KV-caching across turns.
+                            </small>
+
+                            <div class="st-vault-rag-field-row rv-field">
+                                <span class="st-vault-rag-field-label st-vault-rag-label-with-tip">
+                                    <label for="st_vault_rag_depth">Chat Depth &amp; Message Role:</label>
+                                    <button type="button" class="st-vault-rag-info-tip" data-tooltip="Chat depth (0 = bottom of chat) and message role. User message works across Llama, DeepSeek, Gemma, Qwen, Claude, and GPT templates; strict single-system Jinja templates can silently drop mid-chat System messages." aria-label="Help: Chat Depth and Message Role">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <div class="st-vault-rag-inline-pair st-vault-rag-field-control rv-field-control">
+                                    <input id="st_vault_rag_depth" type="number" class="text_pole widthUnset flex1" min="0" max="20" step="1" aria-label="In-chat depth" />
+                                    <span class="st-vault-rag-select-wrap flex2">
+                                        <select id="st_vault_rag_role" class="text_pole st-vault-rag-select-native" aria-label="Injected message role">
+                                            <option value="1">User message (Recommended)</option>
+                                            <option value="0">System message</option>
+                                        </select>
+                                        <i class="fa-solid fa-chevron-down st-vault-rag-select-caret" aria-hidden="true"></i>
+                                    </span>
+                                </div>
+                            </div>
+
+                            <div class="flex-container flexFlowColumn gap5px">
+                                <div class="flex-container alignItemsCenter gap5px">
+                                    <span class="st-vault-rag-label-with-tip flex1">
+                                        <label for="st_vault_rag_template">Lore Format Template (<code>{{text}}</code>):</label>
+                                        <button type="button" class="st-vault-rag-info-tip" data-tooltip="Optional wrapper around retrieved lore; {{text}} is replaced by the lore block." aria-label="Help: Lore Format Template">
+                                            <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                        </button>
+                                    </span>
+                                    <button id="st_vault_rag_template_grounding_btn" type="button" class="menu_button st-vault-rag-mini-btn" data-variant="outline" data-size="xs" title="Apply tested Scene-Grounding directive (boosts open-ended setting &amp; sensory adherence over generic tropes)">Scene-Grounding</button>
+                                    <button id="st_vault_rag_template_minimal_btn" type="button" class="menu_button st-vault-rag-mini-btn" data-variant="outline" data-size="xs" title="Reset format template to minimal {{text}}">Minimal</button>
+                                </div>
+                                <textarea id="st_vault_rag_template" class="text_pole st-vault-rag-template" rows="3" placeholder="{{text}}"></textarea>
+                            </div>
+                        </div>
+                    </div>
+                </details>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div id="st_vault_rag_tooltip" class="st-vault-rag-tooltip" role="tooltip" popover="manual" hidden></div>
+</div>

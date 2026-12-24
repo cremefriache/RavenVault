@@ -1,0 +1,22 @@
+{
+    "display_name": "RavenVault",
+    "loading_order": 20,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "cremefriache",
+    "version": "1.4.1",
+    "minimum_client_version": "1.19.0",
+    "homePage": "https://github.com/cremefriache/RavenVault",
+    "generate_interceptor": "stVaultRagInterceptor",
+    "hooks": {
+        "activate": "init",
+        "disable": "onDisable",
+        "clean": "onClean"
+    },
+    "nimo": {
+        "framework": 1,
+        "server": "server.cjs"
+    }
+}

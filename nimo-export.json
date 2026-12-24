@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "kind": "ravenvault-nimo-review",
+  "archiveModes": {
+    "files": "0644",
+    "directories": "0755"
+  },
+  "version": "1.4.1",
+  "framework": 1,
+  "runtimeSha256": "102fc21b16772f0cd8310a934eb6203442ac3685bc820e847074ea7b0769f981",
+  "serverSha256": "c42af1f7c80067f6cc0aca6668b023de53b335dc2f90f002dde4a3366bb7d28b",
+  "files": {
+    "LICENSE": {
+      "bytes": 34523,
+      "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+    },
+    "README.md": {
+      "bytes": 1879,
+      "sha256": "c5339936f4d91be4278b5a2b9a60c8ed11d939cdd29fda77951138ff5ed9a62e"
+    },
+    "index.js": {
+      "bytes": 345065,
+      "sha256": "102fc21b16772f0cd8310a934eb6203442ac3685bc820e847074ea7b0769f981"
+    },
+    "manifest.json": {
+      "bytes": 542,
+      "sha256": "f4e107b962a135289d720309ab5bf608a064509edc5e8b40e8278c7e9d7cd2f1"
+    },
+    "molecules.js": {
+      "bytes": 187498,
+      "sha256": "504538fd517257ec66699bf5bc43323dabbd6b5fb34a2448ef0e599d26c3bfd3"
+    },
+    "server.cjs": {
+      "bytes": 767485,
+      "sha256": "c42af1f7c80067f6cc0aca6668b023de53b335dc2f90f002dde4a3366bb7d28b"
+    },
+    "settings.html": {
+      "bytes": 27638,
+      "sha256": "f17d366cb16c9880e93fc31544cf85582441efb7bbb7b57ff2d9122bef3bcbc1"
+    },
+    "sqlite3.wasm": {
+      "bytes": 854524,
+      "sha256": "71c6dac2f314a8e340c46f03a2381911723e769d2c7a370ee3c6880316ca35bd"
+    },
+    "style.css": {
+      "bytes": 72564,
+      "sha256": "11b07aa70aa71d458d9f1c8b60dd7e51947ecff765fd30cf57fe863f130eee01"
+    }
+  }
+}
