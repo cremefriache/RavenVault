@@ -1,5 +1,5 @@
 /**
- * SillyTavern `1.20.1` UI Extension: Passive Markdown Vault Wiki-RAG (`v1.4.0`).
+ * SillyTavern `1.20.1` UI Extension: Passive Markdown Vault Wiki-RAG (`v1.4.1`).
  *
  * Served from `/scripts/extensions/third-party/st-vault-rag/index.js` and paired with
  * the `st-vault-rag` Server Plugin (`/api/plugins/st-vault-rag/*`).
@@ -40,7 +40,7 @@ import {
 
 export const EXTENSION_NAME = 'st_vault_rag';
 export const EXTENSION_PROMPT_KEY = 'st_vault_rag';
-export const EXTENSION_VERSION = '1.4.0';
+export const EXTENSION_VERSION = '1.4.1';
 const PLUGIN_BASE = '/api/plugins/st-vault-rag';
 
 const IN_CHAT_POSITION = extension_prompt_types?.IN_CHAT ?? 1;
@@ -326,7 +326,7 @@ const DEFAULT_SETTINGS = Object.freeze({
     embedderApiUrl: 'http://127.0.0.1:11434/v1',
     embedderSecretKey: '',
     characterMode: 'character',
-    tokenBudget: 450,
+    tokenBudget: 800,
     queryMessages: 2,
     maxPrimarySections: 5,
     expandHops: true,
@@ -1030,7 +1030,14 @@ function refreshTargetIndicators(context = getContext()) {
 
     const targetEl = getById('st_vault_rag_target_indicator');
     if (targetEl) {
+        const settings = getSettings();
+        const activeTiers = resolveActiveTiers(context);
+        const tone = !settings.enabled
+            ? 'neutral'
+            : (activeTiers.length > 0 ? 'ready' : 'warn');
         targetEl.textContent = formatTargetIndicatorText(context);
+        targetEl.setAttribute?.('data-tone', tone);
+        if (targetEl.dataset) targetEl.dataset.tone = tone;
     }
 
     const drawerImportEl = getById('st_vault_rag_drawer_import_target');
@@ -1842,7 +1849,7 @@ function populateVaultSelect(selectEl, vaults, { noneLabel, selectedValue, extra
     selectEl.value = selectedValue;
 }
 
-function refreshScopeControls(context = getContext(), { forceSyncOverridesOpen = false } = {}) {
+function refreshScopeControls(context = getContext(), { forceSyncOverridesOpen = false, skipPinnedSummary = false } = {}) {
     const settings = getSettings();
     const globalEl = getById('st_vault_rag_vault_id');
     const activeCountEl = getById('st_vault_rag_active_vault_count');
@@ -1946,7 +1953,9 @@ function refreshScopeControls(context = getContext(), { forceSyncOverridesOpen =
 
     refreshTargetIndicators(context);
     syncLibraryStateUi();
-    void refreshDrawerPinnedSummary(context);
+    if (!skipPinnedSummary) {
+        void refreshDrawerPinnedSummary(context);
+    }
 }
 
 /**
@@ -2066,7 +2075,7 @@ function syncPluginConnectionUi() {
     syncMasterEnabledUi(getSettings().enabled);
 }
 
-export async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMissing = false } = {}) {
+export async function refreshVaultDropdown({ toastOnReconnect = false, toastOnStillMissing = false, skipPinnedSummary = false } = {}) {
     const settings = getSettings();
     const statusEl = getById('st_vault_rag_status_line');
     const wasOffline = !serverPluginAvailable;
@@ -2116,7 +2125,7 @@ export async function refreshVaultDropdown({ toastOnReconnect = false, toastOnSt
             }
         }
         syncPluginConnectionUi();
-        refreshScopeControls();
+        refreshScopeControls(getContext(), { skipPinnedSummary });
         syncAgentFunctionTools();
         const vaultCount = data.vaults?.length ?? 0;
         const readyMsg = cachedTotalNotes !== null
@@ -2144,7 +2153,7 @@ export async function refreshVaultDropdown({ toastOnReconnect = false, toastOnSt
         serverPluginCapabilities = { agentTools: false };
         serverPluginLastError = err.message || 'HTTP 404';
         syncPluginConnectionUi();
-        refreshScopeControls();
+        refreshScopeControls(getContext(), { skipPinnedSummary });
         syncAgentFunctionTools();
         setStatusElementState(
             statusEl,
@@ -2165,19 +2174,86 @@ function defaultDrawerSetStatus(msg, state = 'neutral') {
     setStatusElementState(statusEl, msg, state);
 }
 
+function setActivityBarEl(el, message = '') {
+    if (!el) return;
+    const msg = String(message ?? '').trim();
+    const active = Boolean(msg);
+    const textEl = el.querySelector?.('.st-vault-rag-activity-text');
+    if (textEl) {
+        textEl.textContent = msg;
+    } else {
+        el.textContent = msg;
+    }
+    el.setAttribute?.('aria-busy', active ? 'true' : 'false');
+    setElementHidden(el, !active);
+}
+
+function setDrawerImportActivity(message = '') {
+    setActivityBarEl(getById('st_vault_rag_onboarding_activity'), message);
+    setActivityBarEl(getById('st_vault_rag_drawer_import_activity'), message);
+}
+
+function setDrawerImportBusy(busy, message = '') {
+    const isBusy = Boolean(busy);
+    setDrawerImportActivity(isBusy ? message : '');
+
+    const onboardingRoot = getById('st_vault_rag_empty_onboarding');
+    onboardingRoot?.setAttribute?.('aria-busy', isBusy ? 'true' : 'false');
+
+    const buttonIds = [
+        'st_vault_rag_onboarding_import_md_btn',
+        'st_vault_rag_onboarding_import_folder_btn',
+        'st_vault_rag_onboarding_import_lorebook_btn',
+        'st_vault_rag_onboarding_import_active_wi_btn',
+        'st_vault_rag_import_active_wi',
+    ];
+    for (const id of buttonIds) {
+        const btn = getById(id);
+        if (!btn) continue;
+        if ('disabled' in btn) btn.disabled = isBusy;
+        btn.setAttribute?.('aria-disabled', isBusy ? 'true' : 'false');
+        btn.classList?.toggle?.('is-disabled', isBusy);
+        btn.classList?.toggle?.('st-vault-rag-btn-disabled', isBusy);
+    }
+
+    const inputIds = [
+        'st_vault_rag_import_md',
+        'st_vault_rag_import_folder',
+        'st_vault_rag_import_lorebook',
+    ];
+    for (const id of inputIds) {
+        const inp = getById(id);
+        if (inp && 'disabled' in inp) inp.disabled = isBusy;
+        const lbl = typeof document !== 'undefined' && typeof document.querySelector === 'function'
+            ? document.querySelector(`label[for="${id}"]`)
+            : null;
+        if (lbl) {
+            lbl.setAttribute?.('aria-disabled', isBusy ? 'true' : 'false');
+            lbl.setAttribute?.('tabindex', isBusy ? '-1' : '0');
+            lbl.classList?.toggle?.('is-disabled', isBusy);
+            lbl.classList?.toggle?.('st-vault-rag-btn-disabled', isBusy);
+        }
+    }
+}
+
 async function importLorebookPayload({
     lorebook,
     sourceName,
     subDir = 'lorebook',
     vaultId = null,
     setStatus = null,
+    onProgress = null,
     onSuccess = null,
 }) {
     const settings = getSettings();
     const reportStatus = setStatus || defaultDrawerSetStatus;
+    const reportProgress = (msg) => {
+        reportStatus(msg, 'neutral');
+        if (typeof onProgress === 'function') onProgress(msg);
+    };
     const targetVaultId = vaultId || getTargetWriteVaultId();
     const label = sourceName || 'lorebook';
-    reportStatus(`Importing lorebook '${label}' into '${targetVaultId}'...`, 'neutral');
+    reportProgress(`Importing & indexing lorebook '${label}' into '${targetVaultId}'...`);
     notifyToast('info', `Importing '${label}' into '${targetVaultId}'...`);
 
     const resp = await fetch(`${PLUGIN_BASE}/import-lorebook`, {
@@ -2210,18 +2286,31 @@ async function importLorebookPayload({
     return data;
 }
 
-async function importMarkdownFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+async function importMarkdownFiles(files, { vaultId = null, setStatus = null, onProgress = null, onSuccess = null } = {}) {
     const reportStatus = setStatus || defaultDrawerSetStatus;
+    const reportProgress = (msg) => {
+        reportStatus(msg, 'neutral');
+        if (typeof onProgress === 'function') onProgress(msg);
+    };
     const targetVaultId = vaultId || getTargetWriteVaultId();
     const list = Array.from(files ?? []);
     if (!list.length) return;
+
+    reportProgress(`Reading ${list.length} ${list.length === 1 ? 'file' : 'files'}...`);
+    notifyToast('info', `Importing ${list.length} ${list.length === 1 ? 'file' : 'files'} into '${targetVaultId}'...`);
+
     const notes = [];
-    for (const f of list) {
+    for (let i = 0; i < list.length; i += 1) {
+        const f = list[i];
+        const fileName = String(f?.name || 'note.md');
+        if (list.length > 1 || /\.(?:pdf|docx|epub)$/i.test(fileName)) {
+            reportProgress(`Reading ${i + 1}/${list.length}: ${fileName}...`);
+        }
         const text = await readUploadedNoteText(f);
-        const safeName = normalizeImportedNoteFilename(f.name || 'note.md');
+        const safeName = normalizeImportedNoteFilename(fileName);
         notes.push({ relPath: `wiki/${safeName}`, content: text });
     }
-    reportStatus(`Importing ${notes.length} file(s) into '${targetVaultId}'...`, 'neutral');
+    reportProgress(`Uploading & indexing ${notes.length} ${notes.length === 1 ? 'note' : 'notes'} into '${targetVaultId}'...`);
     const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
         method: 'POST',
         headers: getRequestHeaders(),
@@ -2248,15 +2337,22 @@ async function importMarkdownFiles(files, { vaultId = null, setStatus = null, on
     }
 }
 
-async function importObsidianFolderFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+async function importObsidianFolderFiles(files, { vaultId = null, setStatus = null, onProgress = null, onSuccess = null } = {}) {
     const reportStatus = setStatus || defaultDrawerSetStatus;
+    const reportProgress = (msg) => {
+        reportStatus(msg, 'neutral');
+        if (typeof onProgress === 'function') onProgress(msg);
+    };
     const targetVaultId = vaultId || getTargetWriteVaultId();
     const list = Array.from(files ?? []);
     if (!list.length) return;
 
+    reportProgress(`Scanning folder (${list.length} ${list.length === 1 ? 'file' : 'files'})...`);
+
     const notes = [];
     let skipped = 0;
-    for (const f of list) {
+    for (let i = 0; i < list.length; i += 1) {
+        const f = list[i];
         const rawRel = String(f.webkitRelativePath || f.name || '').replace(/\\/g, '/').replace(/^\/+/, '');
         const parts = rawRel.split('/').filter(Boolean);
         const innerParts = parts.length > 1 ? parts.slice(1) : parts;
@@ -2271,6 +2367,9 @@ async function importObsidianFolderFiles(files, { vaultId = null, setStatus = nu
             continue;
         }
         const relPath = joined.replace(/\.(?:markdown|txt)$/i, '.md');
+        if (notes.length === 0 || notes.length % 10 === 0) {
+            reportProgress(`Reading folder files (${notes.length + 1}/${list.length})...`);
+        }
         const content = await readUploadedNoteText(f);
         notes.push({ relPath, content });
     }
@@ -2290,7 +2389,11 @@ async function importObsidianFolderFiles(files, { vaultId = null, setStatus = nu
         const batch = notes.slice(i, i + BATCH_SIZE);
         const isFinal = i + BATCH_SIZE >= notes.length;
         const batchNum = Math.floor(i / BATCH_SIZE) + 1;
-        reportStatus(`Uploading folder batch ${batchNum}/${totalBatches} (${batch.length} notes)...`, 'neutral');
+        reportProgress(
+            isFinal
+                ? `Uploading & indexing batch ${batchNum}/${totalBatches} (${batch.length} notes) in '${targetVaultId}'...`
+                : `Uploading folder batch ${batchNum}/${totalBatches} (${batch.length} notes)...`,
+        );
         const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
             method: 'POST',
             headers: getRequestHeaders(),
@@ -2322,30 +2425,46 @@ async function importObsidianFolderFiles(files, { vaultId = null, setStatus = nu
     }
 }
 
-async function importLorebookFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+async function importLorebookFiles(files, { vaultId = null, setStatus = null, onProgress = null, onSuccess = null } = {}) {
+    const reportStatus = setStatus || defaultDrawerSetStatus;
+    const reportProgress = (msg) => {
+        reportStatus(msg, 'neutral');
+        if (typeof onProgress === 'function') onProgress(msg);
+    };
     const list = Array.from(files ?? []);
     if (!list.length) return;
     let lastData = null;
     for (let i = 0; i < list.length; i += 1) {
         const file = list[i];
         const isFinal = i === list.length - 1;
+        const sourceName = String(file.name || 'lorebook').replace(/\.json$/i, '') || 'lorebook';
+        reportProgress(
+            list.length > 1
+                ? `Reading lorebook ${i + 1}/${list.length}: '${sourceName}'...`
+                : `Reading lorebook '${sourceName}'...`,
+        );
         const rawJson = await readUploadedNoteText(file);
         const parsed = JSON.parse(rawJson);
-        const sourceName = String(file.name || 'lorebook').replace(/\.json$/i, '') || 'lorebook';
         lastData = await importLorebookPayload({
             lorebook: parsed,
             sourceName,
             subDir: 'lorebook',
             vaultId,
             setStatus,
+            onProgress,
             onSuccess: isFinal ? onSuccess : async () => {},
         });
     }
     return lastData;
 }
 
-async function importActiveBoundWorldInfo({ vaultId = null, setStatus = null, onSuccess = null } = {}) {
+async function importActiveBoundWorldInfo({ vaultId = null, setStatus = null, onProgress = null, onSuccess = null } = {}) {
     const reportStatus = setStatus || defaultDrawerSetStatus;
+    const reportProgress = (msg) => {
+        reportStatus(msg, 'neutral');
+        if (typeof onProgress === 'function') onProgress(msg);
+    };
+    reportProgress('Checking active character World Info...');
     const context = getContext();
     const charObj = context?.characters?.[context?.characterId];
     const worldName = String(charObj?.data?.extensions?.world ?? '').trim();
@@ -2355,6 +2474,7 @@ async function importActiveBoundWorldInfo({ vaultId = null, setStatus = null, on
     let sourceName = '';
 
     if (worldName) {
+        reportProgress(`Fetching World Info '${worldName}'...`);
         const wiResp = await fetch('/api/worldinfo/get', {
             method: 'POST',
             headers: getRequestHeaders(),
@@ -2390,6 +2510,7 @@ async function importActiveBoundWorldInfo({ vaultId = null, setStatus = null, on
         subDir: 'lorebook',
         vaultId,
         setStatus,
+        onProgress,
         onSuccess,
     });
 }
@@ -2915,7 +3036,7 @@ async function runTwoNoteMerge({
     return finData;
 }
 
-async function compileDocumentFiles(files, { vaultId = null, setStatus = null, onSuccess = null } = {}) {
+async function compileDocumentFiles(files, { vaultId = null, setStatus = null, onProgress = null, onSuccess = null } = {}) {
     const list = Array.from(files ?? []);
     if (!list.length) return;
     if (!evaluateCompilerReadiness().ready || isCompilerRunning) {
@@ -2929,6 +3050,9 @@ async function compileDocumentFiles(files, { vaultId = null, setStatus = null, o
     const reportCompilerProgress = (msg, state = 'neutral') => {
         reportStatus(msg, state);
         setCompilerStatusAll(msg, state);
+        if (typeof onProgress === 'function') {
+            onProgress(state === 'neutral' ? msg : '');
+        }
     };
     const targetVaultId = vaultId || getTargetWriteVaultId();
     const signal = startCompilerAbortSignal();
@@ -3088,11 +3212,13 @@ async function openVaultManagerModal() {
         togglePreviewBtn,
         lastPreviewBox,
         lastPreviewEl,
+        indexingStatusEl,
         modalPinnedNoticeEl,
         modalIngest,
         modalImport,
         modalCompiler,
         confirmBarRes,
+        modalActivity,
         filterInput,
         filterClearBtn,
         typeFilterSelect,
@@ -3178,6 +3304,96 @@ async function openVaultManagerModal() {
     let bodySearchTimer = null;
     let bodySearchAbortController = null;
     let userToggledIngestDetails = false;
+    let noteLoadSeq = 0;
+    let indexingPollSeq = 0;
+    let indexingPollTimer = null;
+    let isModalClosed = false;
+
+    function stopIndexingPoll() {
+        indexingPollSeq += 1;
+        if (indexingPollTimer) {
+            clearTimeout(indexingPollTimer);
+            indexingPollTimer = null;
+        }
+    }
+
+    function scheduleIndexingPoll(polledVaultId) {
+        stopIndexingPoll();
+        if (isModalClosed || !polledVaultId || polledVaultId === 'none') return;
+        const pollSeq = indexingPollSeq;
+        indexingPollTimer = setTimeout(async () => {
+            indexingPollTimer = null;
+            if (isModalClosed || pollSeq !== indexingPollSeq || polledVaultId !== currentVaultId) return;
+            try {
+                const resp = await fetch(`${PLUGIN_BASE}/status`, { headers: getRequestHeaders() });
+                if (isModalClosed || pollSeq !== indexingPollSeq || polledVaultId !== currentVaultId) return;
+                if (!resp?.ok) {
+                    syncIndexingProgressUi(null);
+                    return;
+                }
+                const data = await resp.json();
+                if (isModalClosed || pollSeq !== indexingPollSeq || polledVaultId !== currentVaultId) return;
+                const progress = data?.indexingProgress?.[polledVaultId] ?? null;
+                syncIndexingProgressUi(progress);
+            } catch {
+                if (!isModalClosed && pollSeq === indexingPollSeq && polledVaultId === currentVaultId) {
+                    syncIndexingProgressUi(null);
+                }
+            }
+        }, 1500);
+    }
+
+    function syncIndexingProgressUi(progress) {
+        const total = Math.max(0, Math.floor(Number(progress?.totalSections ?? 0) || 0));
+        const pending = Math.max(0, Math.floor(Number(progress?.pendingSections ?? 0) || 0));
+        const isIndexing = Boolean(progress?.indexing) && pending > 0 && total > 0 && !isModalClosed;
+        if (!isIndexing) {
+            stopIndexingPoll();
+            if (indexingStatusEl) {
+                setStatusElementState(indexingStatusEl, '', 'accent');
+                setElementHidden(indexingStatusEl, true);
+            }
+            return;
+        }
+        const done = Math.max(0, total - pending);
+        if (indexingStatusEl) {
+            setStatusElementState(indexingStatusEl, `Indexing vectors (${done}/${total})...`, 'accent');
+            setElementHidden(indexingStatusEl, false);
+        }
+        scheduleIndexingPoll(currentVaultId);
+    }
+
+    function syncActiveNoteRowHighlight() {
+        if (!notesListEl) return;
+        const rawRows = typeof notesListEl.querySelectorAll === 'function'
+            ? notesListEl.querySelectorAll('.st-vault-rag-note-row')
+            : (notesListEl.children ?? []);
+        const rows = Array.isArray(rawRows) || (rawRows && typeof rawRows[Symbol.iterator] === 'function')
+            ? rawRows
+            : [];
+        for (const row of rows) {
+            if (!row) continue;
+            const rowPath = String(
+                row.getAttribute?.('data-rel-path')
+                ?? row.dataset?.relPath
+                ?? '',
+            );
+            const isActive = Boolean(loadedRelPath && rowPath === loadedRelPath);
+            row.classList?.toggle?.('is-active', isActive);
+            const selectEl = typeof row.querySelector === 'function'
+                ? row.querySelector('.st-vault-rag-note-select')
+                : (Array.isArray(row.children)
+                    ? row.children.find(c => String(c?.className ?? '').includes('st-vault-rag-note-select'))
+                    : null);
+            if (selectEl) {
+                if (isActive) {
+                    selectEl.setAttribute?.('aria-current', 'true');
+                } else {
+                    selectEl.removeAttribute?.('aria-current');
+                }
+            }
+        }
+    }
 
     if (sortSelect) {
         sortSelect.value = activeSortOrder;
@@ -3684,6 +3900,7 @@ async function openVaultManagerModal() {
     }
 
     function createMissingNoteStub(targetRaw) {
+        noteLoadSeq += 1;
         closeConfirmBar();
         autocomplete?.close?.();
         const rawLabel = String(targetRaw ?? '').split('|')[0].split('#')[0].trim() || 'Untitled Note';
@@ -3730,7 +3947,7 @@ async function openVaultManagerModal() {
         syncRawYamlWarningUi();
         syncCanonicalFromEdit();
         setWorkbenchMode('edit', { persist: false });
-        renderNotesList();
+        syncActiveNoteRowHighlight();
         renderMergeTargetOptions();
         bodyEditorEl?.focus?.();
         setModalStatus(`Drafting new note '${stubPath}'. Press Ctrl+S or click Save Note to save.`, 'neutral');
@@ -3942,11 +4159,26 @@ async function openVaultManagerModal() {
         modalImport?.triggers?.md?.setDisabled?.(isBusy);
         modalImport?.triggers?.folder?.setDisabled?.(isBusy);
         modalImport?.triggers?.lorebook?.setDisabled?.(isBusy);
+        for (const emptyBtnId of [
+            'st_vault_rag_modal_empty_new_note_btn',
+            'st_vault_rag_modal_empty_import_md_btn',
+            'st_vault_rag_modal_empty_import_folder_btn',
+            'st_vault_rag_modal_empty_import_lorebook_btn',
+        ]) {
+            const emptyBtn = getById(emptyBtnId);
+            if (!emptyBtn) continue;
+            if ('disabled' in emptyBtn) emptyBtn.disabled = isBusy;
+            emptyBtn.setAttribute?.('aria-disabled', isBusy ? 'true' : 'false');
+            emptyBtn.classList?.toggle?.('is-disabled', isBusy);
+            emptyBtn.classList?.toggle?.('st-vault-rag-btn-disabled', isBusy);
+        }
         syncModalCompileActiveNoteUi();
     }
 
-    function setModalBusy(nextBusy) {
+    function setModalBusy(nextBusy, activityMsg = '') {
         isBusy = Boolean(nextBusy);
+        modalEl?.setAttribute?.('aria-busy', isBusy ? 'true' : 'false');
+        modalActivity?.setActivity?.(isBusy ? activityMsg : '');
         syncModalActionStates();
     }
 
@@ -4142,6 +4374,7 @@ async function openVaultManagerModal() {
     }
 
     async function loadNoteIntoEditor(relPath) {
+        const reqSeq = ++noteLoadSeq;
         closeConfirmBar();
         autocomplete?.close?.();
         try {
@@ -4157,8 +4390,10 @@ async function openVaultManagerModal() {
                 headers: getRequestHeaders(),
                 body: payload,
             });
+            if (reqSeq !== noteLoadSeq) return;
             if (resp.ok) {
                 data = await resp.json();
+                if (reqSeq !== noteLoadSeq) return;
             }
             if (!resp.ok || !data?.parsed) {
                 resp = await fetch(`${PLUGIN_BASE}/notes/read`, {
@@ -4166,11 +4401,14 @@ async function openVaultManagerModal() {
                     headers: getRequestHeaders(),
                     body: payload,
                 });
+                if (reqSeq !== noteLoadSeq) return;
                 if (!resp.ok) {
                     throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
                 }
                 data = await resp.json();
+                if (reqSeq !== noteLoadSeq) return;
             }
+            if (reqSeq !== noteLoadSeq || isModalClosed) return;
             const savedPath = data.relPath || relPath;
             const savedContent = data.content ?? '';
             const serverParsed = data.parsed && typeof data.parsed === 'object' ? data.parsed : null;
@@ -4214,12 +4452,13 @@ async function openVaultManagerModal() {
             refreshIdeTelemetryAndJumper(activeParsed);
             const preferredMode = getSettings().modalEditorMode || 'read';
             setWorkbenchMode(activeYamlValid ? preferredMode : 'raw', { persist: false });
-            renderNotesList();
+            syncActiveNoteRowHighlight();
             renderMergeTargetOptions();
             syncDirtyBadge();
             syncModalActionStates();
             setModalStatus(`Loaded ${savedPath}.`, activeYamlValid ? 'neutral' : 'warning');
         } catch (err) {
+            if (reqSeq !== noteLoadSeq) return;
             setModalStatus(`Read failed: ${err.message}`, 'error');
             notifyToast('error', `Read failed: ${err.message}`);
         }
@@ -4260,6 +4499,7 @@ async function openVaultManagerModal() {
     }
 
     function startNewNoteDraft() {
+        noteLoadSeq += 1;
         closeConfirmBar();
         autocomplete?.close?.();
         const templateParsed = inspectMarkdownNoteClient({ content: NEW_NOTE_TEMPLATE });
@@ -4292,7 +4532,7 @@ async function openVaultManagerModal() {
         syncRawYamlWarningUi();
         refreshIdeTelemetryAndJumper(activeParsed);
         setWorkbenchMode('edit', { persist: false });
-        renderNotesList();
+        syncActiveNoteRowHighlight();
         renderMergeTargetOptions();
         syncDirtyBadge();
         syncModalActionStates();
@@ -4313,7 +4553,7 @@ async function openVaultManagerModal() {
             : getTargetWriteVaultId();
         isSaving = true;
         syncDirtyBadge();
-        setModalBusy(true);
+        setModalBusy(true, `Saving & indexing '${relPath}'...`);
         try {
             const resp = await fetch(`${PLUGIN_BASE}/notes/upsert`, {
                 method: 'POST',
@@ -4486,6 +4726,9 @@ async function openVaultManagerModal() {
                 bodySnippet,
                 onToggle: async (_ev, { relPath: targetRel, toggleEl, pinEl, root: rowRoot }) => {
                     const nextDisabled = !toggleEl.checked;
+                    if (toggleEl && 'disabled' in toggleEl) toggleEl.disabled = true;
+                    toggleEl?.setAttribute?.('aria-busy', 'true');
+                    setModalStatus(`${nextDisabled ? 'Disabling' : 'Enabling'} '${targetRel}'...`, 'neutral');
                     try {
                         const resp = await fetch(`${PLUGIN_BASE}/notes/toggle`, {
                             method: 'POST',
@@ -4519,6 +4762,9 @@ async function openVaultManagerModal() {
                         toggleEl.checked = !nextDisabled;
                         setModalStatus(`Toggle failed: ${err.message}`, 'error');
                         notifyToast('error', `Toggle failed: ${err.message}`);
+                    } finally {
+                        if (toggleEl && 'disabled' in toggleEl) toggleEl.disabled = false;
+                        toggleEl?.setAttribute?.('aria-busy', 'false');
                     }
                 },
                 onPin: async (_ev, { relPath: targetRel, pinEl }) => {
@@ -4527,6 +4773,11 @@ async function openVaultManagerModal() {
                     const nextPinned = !Boolean(note.pinned);
                     pinInFlightRelPaths.add(targetRel);
                     syncNoteRowPinControl(pinEl, note, { busy: true });
+                    const pinIcon = pinEl?.querySelector?.('i');
+                    pinEl?.setAttribute?.('aria-busy', 'true');
+                    pinIcon?.classList?.remove?.('fa-thumbtack');
+                    pinIcon?.classList?.add?.('fa-spinner', 'fa-spin');
+                    setModalStatus(`${nextPinned ? 'Pinning' : 'Unpinning'} '${targetRel}'...`, 'neutral');
                     try {
                         const resp = await fetch(`${PLUGIN_BASE}/notes/pin`, {
                             method: 'POST',
@@ -4566,6 +4817,9 @@ async function openVaultManagerModal() {
                         notifyToast('error', `Pin toggle failed: ${err.message}`);
                     } finally {
                         pinInFlightRelPaths.delete(targetRel);
+                        pinEl?.setAttribute?.('aria-busy', 'false');
+                        pinIcon?.classList?.remove?.('fa-spinner', 'fa-spin');
+                        pinIcon?.classList?.add?.('fa-thumbtack');
                         syncNoteRowPinControl(pinEl, note, { busy: false });
                     }
                 },
@@ -4618,6 +4872,7 @@ async function openVaultManagerModal() {
             bodySearchMatches = new Map();
             modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
             syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
+            syncIndexingProgressUi(null);
             syncIngestDisclosureDefault();
             syncBrowserFilterOptions();
             renderNotesList();
@@ -4631,23 +4886,31 @@ async function openVaultManagerModal() {
             );
             return;
         }
+        const targetVaultId = currentVaultId;
+        const showLoadActivity = !isBusy;
+        if (showLoadActivity) {
+            modalActivity?.setActivity?.(`Loading notes for '${targetVaultId}'...`);
+        }
         try {
-            setModalStatus(`Loading notes for '${currentVaultId}'...`, 'neutral');
+            setModalStatus(`Loading notes for '${targetVaultId}'...`, 'neutral');
             const resp = await fetch(`${PLUGIN_BASE}/notes/list`, {
                 method: 'POST',
                 headers: getRequestHeaders(),
                 body: JSON.stringify({
-                    vaultId: currentVaultId,
+                    vaultId: targetVaultId,
                     ...getEmbedderPayload(getSettings()),
                 }),
             });
+            if (isModalClosed || targetVaultId !== currentVaultId) return;
             if (!resp.ok) {
                 throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
             }
             const data = await resp.json();
+            if (isModalClosed || targetVaultId !== currentVaultId) return;
             currentNotes = Array.isArray(data.notes) ? data.notes : [];
             notesRevision += 1;
             updateModalPinnedSummaryFromResponse(data);
+            syncIndexingProgressUi(data?.stats ?? null);
             syncIngestDisclosureDefault();
             syncBrowserFilterOptions();
             renderNotesList();
@@ -4656,22 +4919,34 @@ async function openVaultManagerModal() {
             }
             renderMergeTargetOptions({ force: true });
             syncModalActionStates();
-            setModalStatus(`Loaded ${currentNotes.length} note(s) from '${currentVaultId}'.`, 'neutral');
+            setModalStatus(`Loaded ${currentNotes.length} note(s) from '${targetVaultId}'.`, 'neutral');
         } catch (err) {
+            if (isModalClosed || targetVaultId !== currentVaultId) return;
             currentNotes = [];
             notesRevision += 1;
             modalPinnedSummary = { pinnedNoteCount: 0, pinnedTokenEstimate: 0 };
             syncPinnedContextNoticeEl(modalPinnedNoticeEl, modalPinnedSummary, getStContext());
+            syncIndexingProgressUi(null);
             syncIngestDisclosureDefault();
             syncBrowserFilterOptions();
             renderNotesList();
             renderMergeTargetOptions({ force: true });
             syncModalActionStates();
             setModalStatus(`Failed to load notes: ${err.message}`, 'error');
+        } finally {
+            if (showLoadActivity && !isBusy) {
+                modalActivity?.setActivity?.('');
+            }
         }
     }
 
     async function switchModalVault(nextVaultId) {
+        noteLoadSeq += 1;
+        stopIndexingPoll();
+        if (indexingStatusEl) {
+            setStatusElementState(indexingStatusEl, '', 'accent');
+            setElementHidden(indexingStatusEl, true);
+        }
         closeConfirmBar();
         currentVaultId = String(nextVaultId || 'none');
         userToggledIngestDetails = false;
@@ -4717,7 +4992,7 @@ async function openVaultManagerModal() {
     }
 
     async function reloadModalAll(preferredVault = currentVaultId) {
-        await refreshVaultDropdown();
+        await refreshVaultDropdown({ skipPinnedSummary: true });
         if (cachedVaultList.length === 0) {
             currentVaultId = 'none';
         } else if (preferredVault && cachedVaultList.includes(preferredVault)) {
@@ -5268,7 +5543,7 @@ async function openVaultManagerModal() {
         }
         await guardUnsavedIfNeeded('create a new vault', async () => {
             closeConfirmBar();
-            setModalBusy(true);
+            setModalBusy(true, `Creating vault '${newVaultId}'...`);
             try {
                 const resp = await fetch(`${PLUGIN_BASE}/vaults`, {
                     method: 'POST',
@@ -5283,6 +5558,12 @@ async function openVaultManagerModal() {
                     throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
                 }
                 if (createNameInput) createNameInput.value = '';
+                noteLoadSeq += 1;
+                stopIndexingPoll();
+                if (indexingStatusEl) {
+                    setStatusElementState(indexingStatusEl, '', 'accent');
+                    setElementHidden(indexingStatusEl, true);
+                }
                 isSyncingCanonical = true;
                 try {
                     baselinePath = '';
@@ -5335,7 +5616,7 @@ async function openVaultManagerModal() {
             message: `Delete vault '${target}' and all its notes? This cannot be undone.`,
             returnFocusTo: deleteVaultBtn,
             onConfirm: async () => {
-                setModalBusy(true);
+                setModalBusy(true, `Deleting vault '${target}'...`);
                 try {
                     const resp = await fetch(`${PLUGIN_BASE}/vaults`, {
                         method: 'POST',
@@ -5380,6 +5661,12 @@ async function openVaultManagerModal() {
                         }
                     }
 
+                    noteLoadSeq += 1;
+                    stopIndexingPoll();
+                    if (indexingStatusEl) {
+                        setStatusElementState(indexingStatusEl, '', 'accent');
+                        setElementHidden(indexingStatusEl, true);
+                    }
                     isSyncingCanonical = true;
                     try {
                         if (notePathInput) notePathInput.value = '';
@@ -5450,7 +5737,7 @@ async function openVaultManagerModal() {
             message: `Delete note '${targetRelPath}' from '${targetVaultId}'? This cannot be undone.`,
             returnFocusTo: deleteNoteBtn,
             onConfirm: async () => {
-                setModalBusy(true);
+                setModalBusy(true, `Deleting '${targetRelPath}'...`);
                 try {
                     const resp = await fetch(`${PLUGIN_BASE}/notes/delete`, {
                         method: 'POST',
@@ -5465,6 +5752,7 @@ async function openVaultManagerModal() {
                         throw new Error(`HTTP ${resp.status}: ${await resp.text().catch(() => '')}`);
                     }
                     if (targetVaultId === currentVaultId) {
+                        noteLoadSeq += 1;
                         isSyncingCanonical = true;
                         try {
                             if (notePathInput) notePathInput.value = '';
@@ -5520,6 +5808,7 @@ async function openVaultManagerModal() {
     });
 
     guardDiscardBtn?.addEventListener?.('click', async () => {
+        noteLoadSeq += 1;
         const action = pendingConfirmAction;
         if (notePathInput) {
             notePathInput.value = baselinePath;
@@ -5552,17 +5841,21 @@ async function openVaultManagerModal() {
                 : getTargetWriteVaultId();
         },
         setStatus: (msg, state) => setModalStatus(msg, state),
+        onProgress: (msg) => modalActivity?.setActivity?.(msg),
         onSuccess: async () => {
             await reloadModalAll(modalImportHooks.vaultId);
         },
     };
 
     modalImportMdInput?.addEventListener?.('change', async (ev) => {
-        setModalBusy(true);
+        const fileCount = ev?.target?.files?.length ?? 0;
+        if (!fileCount) return;
+        setModalBusy(true, `Reading ${fileCount} ${fileCount === 1 ? 'file' : 'files'}...`);
         try {
             await importMarkdownFiles(ev.target.files, {
                 vaultId: modalImportHooks.vaultId,
                 setStatus: modalImportHooks.setStatus,
+                onProgress: modalImportHooks.onProgress,
                 onSuccess: modalImportHooks.onSuccess,
             });
         } catch (err) {
@@ -5576,11 +5869,14 @@ async function openVaultManagerModal() {
     });
 
     modalImportFolderInput?.addEventListener?.('change', async (ev) => {
-        setModalBusy(true);
+        const fileCount = ev?.target?.files?.length ?? 0;
+        if (!fileCount) return;
+        setModalBusy(true, `Scanning folder (${fileCount} ${fileCount === 1 ? 'file' : 'files'})...`);
         try {
             await importObsidianFolderFiles(ev.target.files, {
                 vaultId: modalImportHooks.vaultId,
                 setStatus: modalImportHooks.setStatus,
+                onProgress: modalImportHooks.onProgress,
                 onSuccess: modalImportHooks.onSuccess,
             });
         } catch (err) {
@@ -5594,11 +5890,14 @@ async function openVaultManagerModal() {
     });
 
     modalImportLorebookInput?.addEventListener?.('change', async (ev) => {
-        setModalBusy(true);
+        const fileCount = ev?.target?.files?.length ?? 0;
+        if (!fileCount) return;
+        setModalBusy(true, 'Reading lorebook...');
         try {
             await importLorebookFiles(ev.target.files, {
                 vaultId: modalImportHooks.vaultId,
                 setStatus: modalImportHooks.setStatus,
+                onProgress: modalImportHooks.onProgress,
                 onSuccess: modalImportHooks.onSuccess,
             });
         } catch (err) {
@@ -5612,11 +5911,12 @@ async function openVaultManagerModal() {
     });
 
     modalImportActiveWiBtn?.addEventListener?.('click', async () => {
-        setModalBusy(true);
+        setModalBusy(true, 'Checking active character World Info...');
         try {
             await importActiveBoundWorldInfo({
                 vaultId: modalImportHooks.vaultId,
                 setStatus: modalImportHooks.setStatus,
+                onProgress: modalImportHooks.onProgress,
                 onSuccess: modalImportHooks.onSuccess,
             });
         } catch (err) {
@@ -5705,11 +6005,12 @@ async function openVaultManagerModal() {
             const reportCompilerProgress = (msg, state = 'neutral') => {
                 setModalStatus(msg, state);
                 setCompilerStatusAll(msg, state);
+                modalActivity?.setActivity?.(state === 'neutral' ? msg : '');
             };
             const signal = startCompilerAbortSignal();
 
             isCompilerRunning = true;
-            setModalBusy(true);
+            setModalBusy(true, `Splitting '${sourceRelPath}' into cross-linked wiki pages...`);
             refreshCompilerUi({ preserveStatus: true });
             try {
                 const startMsg = `Splitting '${sourceRelPath}' into cross-linked wiki pages...`;
@@ -5844,11 +6145,12 @@ async function openVaultManagerModal() {
             const reportCompilerProgress = (msg, state = 'neutral') => {
                 setModalStatus(msg, state);
                 setCompilerStatusAll(msg, state);
+                modalActivity?.setActivity?.(state === 'neutral' ? msg : '');
             };
             const signal = startCompilerAbortSignal();
 
             isCompilerRunning = true;
-            setModalBusy(true);
+            setModalBusy(true, `Merging '${sourceRelPath}' into '${targetRelPath}'...`);
             refreshCompilerUi({ preserveStatus: true });
             try {
                 const startMsg = `Merging '${sourceRelPath}' into '${targetRelPath}'...`;
@@ -5904,11 +6206,14 @@ async function openVaultManagerModal() {
             ev.target.value = '';
             return;
         }
-        setModalBusy(true);
+        const fileCount = ev?.target?.files?.length ?? 0;
+        if (!fileCount) return;
+        setModalBusy(true, `Preparing ${fileCount} ${fileCount === 1 ? 'document' : 'documents'} for AI compilation...`);
         try {
             await compileDocumentFiles(ev.target.files, {
                 vaultId: modalImportHooks.vaultId,
                 setStatus: modalImportHooks.setStatus,
+                onProgress: modalImportHooks.onProgress,
                 onSuccess: modalImportHooks.onSuccess,
             });
         } catch (err) {
@@ -5975,6 +6280,9 @@ async function openVaultManagerModal() {
             return false;
         },
     onClose: () => {
+            isModalClosed = true;
+            noteLoadSeq += 1;
+            stopIndexingPoll();
             if (filterDebounceTimer) {
                 clearTimeout(filterDebounceTimer);
                 filterDebounceTimer = null;
@@ -5994,6 +6302,9 @@ async function openVaultManagerModal() {
             await context.callGenericPopup(modalEl, textType, '', popupOptions);
         }
     } finally {
+        isModalClosed = true;
+        noteLoadSeq += 1;
+        stopIndexingPoll();
         if (filterDebounceTimer) {
             clearTimeout(filterDebounceTimer);
             filterDebounceTimer = null;
@@ -6305,6 +6616,223 @@ function hydrateDrawerSharedSections() {
     return { walkthroughHydrated };
 }
 
+let activeTooltipCleanup = null;
+
+function bindDrawerInfoTooltips() {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    if (typeof activeTooltipCleanup === 'function') {
+        activeTooltipCleanup();
+        activeTooltipCleanup = null;
+    }
+
+    const root = document.querySelector?.('.st-vault-rag-settings');
+    const tooltipEl = getById('st_vault_rag_tooltip');
+    if (!root || !tooltipEl || typeof root.addEventListener !== 'function') return;
+
+    let activeTrigger = null;
+    let pinnedTrigger = null;
+    let hideTimer = null;
+
+    const clearHideTimer = () => {
+        if (hideTimer !== null) {
+            clearTimeout(hideTimer);
+            hideTimer = null;
+        }
+    };
+
+    const positionTooltip = (trigger) => {
+        if (!trigger || typeof trigger.getBoundingClientRect !== 'function' || typeof tooltipEl.getBoundingClientRect !== 'function') {
+            return;
+        }
+        const tRect = trigger.getBoundingClientRect();
+        const tipRect = tooltipEl.getBoundingClientRect();
+        const vw = window.innerWidth || 1024;
+        const vh = window.innerHeight || 768;
+        const gap = 6;
+        const pad = 8;
+
+        let left = tRect.left + (tRect.width / 2) - (tipRect.width / 2);
+        left = Math.max(pad, Math.min(left, vw - tipRect.width - pad));
+
+        let top = tRect.top - tipRect.height - gap;
+        if (top < pad) {
+            top = Math.min(tRect.bottom + gap, vh - tipRect.height - pad);
+        }
+
+        if (tooltipEl.style) {
+            tooltipEl.style.left = `${Math.round(left)}px`;
+            tooltipEl.style.top = `${Math.round(Math.max(pad, top))}px`;
+        }
+    };
+
+    const hideTooltip = () => {
+        clearHideTimer();
+        if (activeTrigger) {
+            activeTrigger.removeAttribute?.('aria-describedby');
+            activeTrigger.setAttribute?.('aria-expanded', 'false');
+        }
+        activeTrigger = null;
+        pinnedTrigger = null;
+        try {
+            if (typeof tooltipEl.hidePopover === 'function' && tooltipEl.matches?.(':popover-open')) {
+                tooltipEl.hidePopover();
+            }
+        } catch {
+            // ignore popover API errors in older browsers or mocks
+        }
+        setElementHidden(tooltipEl, true);
+    };
+
+    const showTooltip = (trigger, { pin = false } = {}) => {
+        const text = String(trigger?.getAttribute?.('data-tooltip') ?? '').trim();
+        if (!text) return;
+        clearHideTimer();
+        if (activeTrigger && activeTrigger !== trigger) {
+            activeTrigger.removeAttribute?.('aria-describedby');
+            activeTrigger.setAttribute?.('aria-expanded', 'false');
+        }
+        activeTrigger = trigger;
+        if (pin) {
+            pinnedTrigger = trigger;
+        }
+        tooltipEl.textContent = text;
+        trigger.setAttribute?.('aria-describedby', 'st_vault_rag_tooltip');
+        trigger.setAttribute?.('aria-expanded', pin ? 'true' : 'false');
+        setElementHidden(tooltipEl, false);
+        try {
+            if (typeof tooltipEl.showPopover === 'function' && !tooltipEl.matches?.(':popover-open')) {
+                tooltipEl.showPopover();
+            }
+        } catch {
+            // fallback uses fixed positioning + [hidden]=false
+        }
+        positionTooltip(trigger);
+    };
+
+    const scheduleHide = () => {
+        clearHideTimer();
+        if (pinnedTrigger) return;
+        hideTimer = setTimeout(() => {
+            hideTimer = null;
+            if (!pinnedTrigger) hideTooltip();
+        }, 120);
+    };
+
+    const findTipTrigger = (target) => target?.closest?.('.st-vault-rag-info-tip') || null;
+
+    const onPointerOver = (ev) => {
+        if (ev?.pointerType === 'touch') return;
+        const trigger = findTipTrigger(ev?.target);
+        if (!trigger) return;
+        if (pinnedTrigger && pinnedTrigger !== trigger) {
+            pinnedTrigger = null;
+        }
+        showTooltip(trigger, { pin: Boolean(pinnedTrigger === trigger) });
+    };
+
+    const onPointerOut = (ev) => {
+        if (ev?.pointerType === 'touch') return;
+        const trigger = findTipTrigger(ev?.target);
+        if (!trigger) return;
+        const next = ev?.relatedTarget;
+        if (next && (trigger.contains?.(next) || tooltipEl.contains?.(next))) return;
+        scheduleHide();
+    };
+
+    const onTooltipEnter = (ev) => {
+        if (ev?.pointerType === 'touch') return;
+        clearHideTimer();
+    };
+
+    const onTooltipLeave = (ev) => {
+        if (ev?.pointerType === 'touch') return;
+        const next = ev?.relatedTarget;
+        if (next && activeTrigger?.contains?.(next)) return;
+        scheduleHide();
+    };
+
+    const onFocusIn = (ev) => {
+        const trigger = findTipTrigger(ev?.target);
+        if (!trigger) return;
+        showTooltip(trigger, { pin: Boolean(pinnedTrigger === trigger) });
+    };
+
+    const onFocusOut = (ev) => {
+        const trigger = findTipTrigger(ev?.target);
+        if (!trigger) return;
+        if (pinnedTrigger === trigger) return;
+        scheduleHide();
+    };
+
+    const onClick = (ev) => {
+        const trigger = findTipTrigger(ev?.target);
+        if (!trigger) return;
+        ev?.preventDefault?.();
+        ev?.stopPropagation?.();
+        if (pinnedTrigger === trigger) {
+            hideTooltip();
+        } else {
+            showTooltip(trigger, { pin: true });
+        }
+    };
+
+    const onDocPointerDown = (ev) => {
+        if (!activeTrigger) return;
+        const target = ev?.target;
+        if (target && (activeTrigger.contains?.(target) || tooltipEl.contains?.(target))) return;
+        hideTooltip();
+    };
+
+    const onDocKeyDown = (ev) => {
+        if (ev?.key === 'Escape' && activeTrigger) {
+            hideTooltip();
+            ev?.stopPropagation?.();
+        }
+    };
+
+    const onViewportChange = () => {
+        if (!activeTrigger) return;
+        if (typeof activeTrigger.getBoundingClientRect !== 'function') {
+            hideTooltip();
+            return;
+        }
+        const rect = activeTrigger.getBoundingClientRect();
+        const vh = window.innerHeight || 768;
+        if ((rect.width === 0 && rect.height === 0) || rect.bottom < 0 || rect.top > vh) {
+            hideTooltip();
+        } else {
+            positionTooltip(activeTrigger);
+        }
+    };
+
+    root.addEventListener('pointerover', onPointerOver);
+    root.addEventListener('pointerout', onPointerOut);
+    root.addEventListener('focusin', onFocusIn);
+    root.addEventListener('focusout', onFocusOut);
+    root.addEventListener('click', onClick);
+    tooltipEl.addEventListener?.('pointerenter', onTooltipEnter);
+    tooltipEl.addEventListener?.('pointerleave', onTooltipLeave);
+    document.addEventListener?.('pointerdown', onDocPointerDown, true);
+    document.addEventListener?.('keydown', onDocKeyDown, true);
+    window.addEventListener?.('scroll', onViewportChange, true);
+    window.addEventListener?.('resize', onViewportChange);
+
+    activeTooltipCleanup = () => {
+        hideTooltip();
+        root.removeEventListener?.('pointerover', onPointerOver);
+        root.removeEventListener?.('pointerout', onPointerOut);
+        root.removeEventListener?.('focusin', onFocusIn);
+        root.removeEventListener?.('focusout', onFocusOut);
+        root.removeEventListener?.('click', onClick);
+        tooltipEl.removeEventListener?.('pointerenter', onTooltipEnter);
+        tooltipEl.removeEventListener?.('pointerleave', onTooltipLeave);
+        document.removeEventListener?.('pointerdown', onDocPointerDown, true);
+        document.removeEventListener?.('keydown', onDocKeyDown, true);
+        window.removeEventListener?.('scroll', onViewportChange, true);
+        window.removeEventListener?.('resize', onViewportChange);
+    };
+}
+
 export async function init() {
     if (initialized) return;
     initialized = true;
@@ -6314,6 +6842,7 @@ export async function init() {
         const html = await renderExtensionTemplateAsync(resolveExtensionTemplateDir(), 'settings');
         $('#extensions_settings2').append(html);
         const { walkthroughHydrated } = hydrateDrawerSharedSections();
+        bindDrawerInfoTooltips();
         mountWandMenuButton();
 
         $('#st_vault_rag_enabled').prop('checked', Boolean(settings.enabled)).on('input', function () {
@@ -6368,14 +6897,36 @@ export async function init() {
         });
 
         $('#st_vault_rag_manage_btn').on('click', async () => {
-            await openVaultManagerModal();
+            const manageBtn = getById('st_vault_rag_manage_btn');
+            if (!serverPluginAvailable && manageBtn) {
+                if ('disabled' in manageBtn) manageBtn.disabled = true;
+                manageBtn.setAttribute?.('aria-busy', 'true');
+                defaultDrawerSetStatus('Checking RavenVault Server Plugin connection...', 'neutral');
+            }
+            try {
+                await openVaultManagerModal();
+            } finally {
+                if (manageBtn) {
+                    if ('disabled' in manageBtn) manageBtn.disabled = false;
+                    manageBtn.setAttribute?.('aria-busy', 'false');
+                }
+            }
         });
 
         $('#st_vault_rag_clear_external_path_btn').on('click', async () => {
-            settings.externalPath = '';
-            saveSettingsDebounced();
-            await refreshVaultDropdown();
-            notifyToast('info', 'Cleared external folder override.');
+            const clearBtn = getById('st_vault_rag_clear_external_path_btn');
+            if (clearBtn && 'disabled' in clearBtn) clearBtn.disabled = true;
+            clearBtn?.setAttribute?.('aria-busy', 'true');
+            defaultDrawerSetStatus('Clearing external folder override...', 'neutral');
+            try {
+                settings.externalPath = '';
+                saveSettingsDebounced();
+                await refreshVaultDropdown();
+                notifyToast('info', 'Cleared external folder override.');
+            } finally {
+                if (clearBtn && 'disabled' in clearBtn) clearBtn.disabled = false;
+                clearBtn?.setAttribute?.('aria-busy', 'false');
+            }
         });
 
         $('#st_vault_rag_mode').val(settings.characterMode).on('change', function () {
@@ -6411,7 +6962,16 @@ export async function init() {
 
         $('#st_vault_rag_test_embedder_btn').on('click', async () => {
             const statusEl = getById('st_vault_rag_status_line');
+            const testBtn = getById('st_vault_rag_test_embedder_btn');
+            const testIcon = testBtn?.querySelector?.('i');
+            const testSpan = testBtn?.querySelector?.('span');
+            const prevLabel = testSpan?.textContent ?? 'Test Embedder';
             const payload = getEmbedderPayload(getSettings());
+            if (testBtn && 'disabled' in testBtn) testBtn.disabled = true;
+            testBtn?.setAttribute?.('aria-busy', 'true');
+            testIcon?.classList?.remove?.('fa-plug-circle-check');
+            testIcon?.classList?.add?.('fa-spinner', 'fa-spin');
+            if (testSpan) testSpan.textContent = 'Testing...';
             setStatusElementState(statusEl, `Testing embedder (${payload.embedderMode})...`, 'neutral');
             try {
                 const resp = await fetch(`${PLUGIN_BASE}/embedder/test`, {
@@ -6438,6 +6998,12 @@ export async function init() {
                 const failMsg = `Embedder test failed: ${err.message}`;
                 setStatusElementState(statusEl, failMsg, 'error');
                 notifyToast('error', failMsg);
+            } finally {
+                if (testBtn && 'disabled' in testBtn) testBtn.disabled = false;
+                testBtn?.setAttribute?.('aria-busy', 'false');
+                testIcon?.classList?.remove?.('fa-spinner', 'fa-spin');
+                testIcon?.classList?.add?.('fa-plug-circle-check');
+                if (testSpan) testSpan.textContent = prevLabel;
             }
         });
 
@@ -6544,7 +7110,13 @@ export async function init() {
 
         $('#st_vault_rag_sync_btn').on('click', async () => {
             const statusEl = getById('st_vault_rag_status_line');
+            const syncBtn = getById('st_vault_rag_sync_btn');
+            const syncIcon = syncBtn?.querySelector?.('.fa-arrows-rotate');
             const targetVaultId = getTargetWriteVaultId();
+            if (syncBtn && 'disabled' in syncBtn) syncBtn.disabled = true;
+            syncBtn?.setAttribute?.('aria-busy', 'true');
+            syncIcon?.classList?.add?.('fa-spin');
+            setStatusElementState(statusEl, `Syncing & indexing '${targetVaultId}'...`, 'neutral');
             try {
                 const resp = await fetch(`${PLUGIN_BASE}/sync`, {
                     method: 'POST',
@@ -6569,52 +7141,79 @@ export async function init() {
             } catch (err) {
                 console.error('[RavenVault] Sync failed:', err);
                 setStatusElementState(statusEl, `Sync failed: ${err.message}`, 'error');
+            } finally {
+                if (syncBtn && 'disabled' in syncBtn) syncBtn.disabled = false;
+                syncBtn?.setAttribute?.('aria-busy', 'false');
+                syncIcon?.classList?.remove?.('fa-spin');
             }
         });
 
         $('#st_vault_rag_import_md').on('change', async function (ev) {
+            const fileCount = ev?.target?.files?.length ?? 0;
+            if (!fileCount) return;
+            setDrawerImportBusy(true, `Reading ${fileCount} ${fileCount === 1 ? 'file' : 'files'}...`);
             try {
-                await importMarkdownFiles(ev.target.files);
+                await importMarkdownFiles(ev.target.files, {
+                    onProgress: (msg) => setDrawerImportActivity(msg),
+                });
             } catch (err) {
                 console.error('[RavenVault] Import failed:', err);
                 defaultDrawerSetStatus(`Import failed: ${err.message}`, 'error');
                 notifyToast('error', `Import failed: ${err.message}`);
             } finally {
                 ev.target.value = '';
+                setDrawerImportBusy(false);
             }
         });
 
         $('#st_vault_rag_import_folder').on('change', async function (ev) {
+            const fileCount = ev?.target?.files?.length ?? 0;
+            if (!fileCount) return;
+            setDrawerImportBusy(true, `Scanning folder (${fileCount} ${fileCount === 1 ? 'file' : 'files'})...`);
             try {
-                await importObsidianFolderFiles(ev.target.files);
+                await importObsidianFolderFiles(ev.target.files, {
+                    onProgress: (msg) => setDrawerImportActivity(msg),
+                });
             } catch (err) {
                 console.error('[RavenVault] Folder import failed:', err);
                 defaultDrawerSetStatus(`Folder import failed: ${err.message}`, 'error');
                 notifyToast('error', `Folder import failed: ${err.message}`);
             } finally {
                 ev.target.value = '';
+                setDrawerImportBusy(false);
             }
         });
 
         $('#st_vault_rag_import_lorebook').on('change', async function (ev) {
+            const fileCount = ev?.target?.files?.length ?? 0;
+            if (!fileCount) return;
+            setDrawerImportBusy(true, 'Reading lorebook...');
             try {
-                await importLorebookFiles(ev.target.files);
+                await importLorebookFiles(ev.target.files, {
+                    onProgress: (msg) => setDrawerImportActivity(msg),
+                });
             } catch (err) {
                 console.error('[RavenVault] Lorebook import failed:', err);
                 defaultDrawerSetStatus(`Lorebook import failed: ${err.message}`, 'error');
                 notifyToast('error', `Lorebook import failed: ${err.message}`);
             } finally {
                 ev.target.value = '';
+                setDrawerImportBusy(false);
             }
         });
 
         $('#st_vault_rag_import_active_wi').on('click', async () => {
+            setDrawerImportBusy(true, 'Checking active character World Info...');
             try {
-                await importActiveBoundWorldInfo();
+                await importActiveBoundWorldInfo({
+                    onProgress: (msg) => setDrawerImportActivity(msg),
+                });
             } catch (err) {
                 console.error('[RavenVault] Bound World Info import failed:', err);
                 defaultDrawerSetStatus(`Bound WI import failed: ${err.message}`, 'error');
                 notifyToast('error', `Bound WI import failed: ${err.message}`);
+            } finally {
+                setDrawerImportBusy(false);
             }
         });
 
@@ -6641,8 +7240,13 @@ export async function init() {
                 ev.target.value = '';
                 return;
             }
+            const fileCount = ev?.target?.files?.length ?? 0;
+            if (!fileCount) return;
+            setDrawerImportActivity(`Preparing ${fileCount} ${fileCount === 1 ? 'document' : 'documents'} for AI compilation...`);
             try {
-                await compileDocumentFiles(ev.target.files);
+                await compileDocumentFiles(ev.target.files, {
+                    onProgress: (msg) => setDrawerImportActivity(msg),
+                });
             } catch (err) {
                 console.error('[RavenVault] Compile failed:', err);
                 const failMsg = `Compile failed: ${err.message}`;
@@ -6651,6 +7255,7 @@ export async function init() {
                 notifyToast('error', failMsg);
             } finally {
                 ev.target.value = '';
+                setDrawerImportActivity('');
                 refreshCompilerUi({ preserveStatus: true });
             }
         });
@@ -6702,7 +7307,24 @@ export async function init() {
         }
 
         $('#st_vault_rag_recheck_btn').on('click', async () => {
-            await refreshVaultDropdown({ toastOnReconnect: true, toastOnStillMissing: true });
+            const recheckBtn = getById('st_vault_rag_recheck_btn');
+            const setupStatusEl = getById('st_vault_rag_setup_status');
+            if (recheckBtn && 'disabled' in recheckBtn) recheckBtn.disabled = true;
+            recheckBtn?.setAttribute?.('aria-busy', 'true');
+            setStatusElementState(setupStatusEl, 'Checking connection to RavenVault Server Plugin...', 'neutral');
+            try {
+                const connected = await refreshVaultDropdown({ toastOnReconnect: true, toastOnStillMissing: true });
+                if (!connected) {
+                    setStatusElementState(
+                        setupStatusEl,
+                        'Server Plugin still not detected. Confirm SillyTavern was restarted with enableServerPlugins: true (Node v22.5+).',
+                        'warning',
+                    );
+                }
+            } finally {
+                if (recheckBtn && 'disabled' in recheckBtn) recheckBtn.disabled = false;
+                recheckBtn?.setAttribute?.('aria-busy', 'false');
+            }
         });
 
         await refreshVaultDropdown();

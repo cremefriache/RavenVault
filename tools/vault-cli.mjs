@@ -161,7 +161,7 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
                 'Usage:\n' +
                 '  node tools/vault-cli.mjs sync            --vault <dir> [--db <sqlite>] [--lexical] [--embedder transformers|lexical|openai] [--embed-url <url>] [--embed-model <model>] [--force] [--offline]\n' +
                 '  node tools/vault-cli.mjs stats           --vault <dir> [--db <sqlite>] [--lexical] [--embedder transformers|lexical|openai] [--embed-url <url>] [--embed-model <model>] [--offline]\n' +
-                '  node tools/vault-cli.mjs query           --vault <dir> --text "<query>" [--char "<name>"] [--mode character|world_narrator] [--budget 450] [--no-hops] [--lexical] [--embedder transformers|lexical|openai] [--embed-url <url>] [--embed-model <model>] [--json]\n' +
+                '  node tools/vault-cli.mjs query           --vault <dir> --text "<query>" [--char "<name>"] [--mode character|world_narrator] [--budget 800] [--no-hops] [--lexical] [--embedder transformers|lexical|openai] [--embed-url <url>] [--embed-model <model>] [--json]\n' +
                 '  node tools/vault-cli.mjs compile         --input <file> --vault <dir> [--api http://127.0.0.1:5011/v1] [--model <id>] [--embedder transformers|lexical|openai] [--embed-url <url>] [--embed-model <model>]\n' +
                 '  node tools/vault-cli.mjs import-lorebook --input <file.json> --vault <dir> [--db <sqlite>] [--lexical] [--embedder transformers|lexical|openai] [--embed-url <url>] [--embed-model <model>] [--offline] [--include-disabled] [--no-autolink]',
             );
@@ -172,7 +172,7 @@ if (path.resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
             throw new Error(`Invalid --mode '${opts.mode}'. Allowed values: character, world_narrator.`);
         }
 
-        let tokenBudget = 450;
+        let tokenBudget = 800;
         if (opts.budget !== undefined) {
             tokenBudget = Number(opts.budget);
             if (!Number.isFinite(tokenBudget) || tokenBudget <= 0) {

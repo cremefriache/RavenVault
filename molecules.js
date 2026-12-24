@@ -120,6 +120,21 @@ export function createIcon(doc, faClass, extraClass = '') {
 }
 
 /**
+ * Wrap a native `<select>` in an unbordered container with a Font Awesome chevron caret
+ * so dropdowns are unmistakably distinct from text inputs across all SmartThemes.
+ */
+function wrapSelectWithCaret(doc, selectEl, extraClass = '') {
+    if (!selectEl || !hasDocument(doc)) return selectEl;
+    const wrap = createEl(doc, 'span');
+    if (!wrap || !canAppend(wrap)) return selectEl;
+    addClasses(wrap, 'st-vault-rag-select-wrap', extraClass);
+    addClasses(selectEl, 'st-vault-rag-select-native');
+    append(wrap, selectEl);
+    append(wrap, createIcon(doc, 'fa-chevron-down', 'st-vault-rag-select-caret'));
+    return wrap;
+}
+
+/**
  * Apply unified `.menu_button`, `data-variant`, `data-size`, and disabled semantics.
  */
 export function decorateButton(el, {
@@ -412,6 +427,51 @@ export function createStatusLine(doc, {
 }
 
 /**
+ * Create an inline live activity / progress bar with a Font Awesome spinner
+ * for immediate (<400ms Doherty Threshold) feedback during uploads, indexing, and sync.
+ */
+export function createActivityBar(doc, {
+    id = '',
+    text = '',
+    hidden = true,
+    className = '',
+} = {}) {
+    const root = createEl(doc, 'div');
+    if (!root) {
+        return { root: null, spinnerEl: null, textEl: null, setActivity: () => {} };
+    }
+    if (id) root.id = id;
+    addClasses(root, 'st-vault-rag-activity-bar', className);
+    setAttr(root, 'role', 'status');
+    setAttr(root, 'aria-live', 'polite');
+    setAttr(root, 'aria-busy', hidden ? 'false' : 'true');
+
+    const spinnerEl = createIcon(doc, 'fa-spinner fa-spin', 'st-vault-rag-activity-spinner');
+    const textEl = createEl(doc, 'span');
+    if (textEl) {
+        addClasses(textEl, 'st-vault-rag-activity-text');
+        setText(textEl, text);
+    }
+    append(root, spinnerEl);
+    append(root, textEl);
+    setHiddenFlag(root, hidden);
+
+    function setActivity(message = '') {
+        const msg = String(message ?? '').trim();
+        const active = Boolean(msg);
+        if (textEl) {
+            setText(textEl, msg);
+        } else {
+            setText(root, msg);
+        }
+        setAttr(root, 'aria-busy', active ? 'true' : 'false');
+        setHiddenFlag(root, !active);
+    }
+
+    return { root, spinnerEl, textEl, setActivity };
+}
+
+/**
  * Create a lightweight section header with optional icon, badge, actions, and hint.
  */
 export function createSectionHeader(doc, {
@@ -533,10 +593,13 @@ export function createFieldRow(doc, {
         const isDisabled = Boolean(nextDisabled);
         toggleClass(root, 'is-disabled', isDisabled);
         if (controlNode) {
-            if ('disabled' in controlNode) {
-                controlNode.disabled = isDisabled;
+            const innerControl = controlNode?.classList?.contains?.('st-vault-rag-select-wrap')
+                ? (controlNode.querySelector?.('select') || controlNode)
+                : controlNode;
+            if ('disabled' in innerControl) {
+                innerControl.disabled = isDisabled;
             }
-            setAttr(controlNode, 'aria-disabled', isDisabled ? 'true' : 'false');
+            setAttr(innerControl, 'aria-disabled', isDisabled ? 'true' : 'false');
         }
         if (isDisabled && reason) {
             root.title = reason;
@@ -568,6 +631,7 @@ export function createDisclosure(doc, {
     id = '',
     summaryId = '',
     summary = '',
+    tag = '',
     open = false,
     inline = false,
     className = '',
@@ -598,6 +662,12 @@ export function createDisclosure(doc, {
             const labelSpan = createEl(doc, 'span');
             setText(labelSpan, summary);
             append(summaryEl, labelSpan);
+            if (tag) {
+                const tagSpan = createEl(doc, 'span');
+                addClasses(tagSpan, 'st-vault-rag-disclosure-tag');
+                setText(tagSpan, tag);
+                append(summaryEl, tagSpan);
+            }
         } else {
             setText(summaryEl, summary);
         }
@@ -1017,6 +1087,16 @@ export function createOnboardingCard(doc, {
         append(root, descEl);
     }
 
+    const activityBar = createActivityBar(doc, {
+        id: id === 'st_vault_rag_empty_onboarding'
+            ? 'st_vault_rag_onboarding_activity'
+            : (id ? `${id}_activity` : 'st_vault_rag_onboarding_activity'),
+        hidden: true,
+    });
+    if (activityBar.root) {
+        append(root, activityBar.root);
+    }
+
     const actionsEl = createEl(doc, 'div');
     if (actionsEl) {
         addClasses(actionsEl, 'st-vault-rag-empty-actions');
@@ -1090,7 +1170,15 @@ export function createOnboardingCard(doc, {
         append(root, actionsEl);
     }
 
-    return { root, titleEl, descEl, actionsEl, actionMap };
+    return {
+        root,
+        titleEl,
+        descEl,
+        actionsEl,
+        actionMap,
+        activityBar,
+        activityEl: activityBar.root,
+    };
 }
 
 /**
@@ -1440,6 +1528,16 @@ export function createImportToolbar(doc, {
     });
     append(controlsContainer, activeWiBtn);
 
+    const activityBar = isBar
+        ? null
+        : createActivityBar(doc, {
+            id: resolvedIds.activityId || 'st_vault_rag_drawer_import_activity',
+            hidden: true,
+        });
+    if (activityBar?.root) {
+        append(root, activityBar.root);
+    }
+
     return {
         root,
         hintEl,
@@ -1447,6 +1545,8 @@ export function createImportToolbar(doc, {
         folderInput: folderTrigger.inputEl,
         lorebookInput: lorebookTrigger.inputEl,
         activeWiBtn,
+        activityBar,
+        activityEl: activityBar?.root || null,
         triggers: {
             md: mdTrigger,
             folder: folderTrigger,
@@ -1505,7 +1605,8 @@ export function createCompilerSection(doc, {
         const disclosure = createDisclosure(doc, {
             id: resolvedIds.rootId,
             summaryId: resolvedIds.summaryId,
-            summary: 'Optional: AI Wiki Compiler',
+            summary: 'AI Wiki Builder',
+            tag: 'Import, Split & Merge',
             open: false,
             inline: Boolean(inline),
             className: 'st-vault-rag-modal-compiler',
@@ -1550,14 +1651,14 @@ export function createCompilerSection(doc, {
         setText(
             hintEl,
             isDisclosure
-                ? 'Optional LLM-powered document splitter into cross-linked wiki pages. Standard imports above use 0 LLM calls.'
-                : 'Optional LLM-powered document splitter that turns raw lore docs into cross-linked wiki pages. Standard imports above use 0 LLM calls.',
+                ? 'Use an LLM to turn raw documents or open notes into cross-linked wiki pages, or merge notes together.'
+                : 'Use an LLM to turn raw lore documents into cross-linked wiki pages. Direct imports above use 0 LLM calls.',
         );
         append(bodyEl, hintEl);
     } else {
         const header = createSectionHeader(doc, {
-            title: 'Optional: AI Wiki Compiler',
-            hint: 'Optional LLM-powered document splitter that turns raw lore docs into cross-linked wiki pages. Standard imports above use 0 LLM calls.',
+            title: 'AI Wiki Builder',
+            hint: 'Use an LLM to turn raw lore documents into cross-linked wiki pages. Direct imports above use 0 LLM calls.',
         });
         append(bodyEl, header.root);
     }
@@ -1584,7 +1685,7 @@ export function createCompilerSection(doc, {
     const sourceRow = createFieldRow(doc, {
         label: 'Compiler LLM:',
         forId: resolvedIds.sourceId,
-        controlNode: sourceEl,
+        controlNode: wrapSelectWithCaret(doc, sourceEl),
         className: isDisclosure ? 'st-vault-rag-modal-compiler-row' : '',
         title: "Choose between SillyTavern's currently connected LLM API or a custom OpenAI-compatible /v1 endpoint.",
     });
@@ -1652,7 +1753,7 @@ export function createCompilerSection(doc, {
     const compileTrigger = createFileTrigger(doc, {
         inputId: resolvedIds.compileInputId,
         labelId: resolvedIds.compileLabelId,
-        label: 'AI Compile Doc to Wiki',
+        label: 'AI Import & Split Doc',
         icon: 'fa-wand-magic-sparkles',
         accept: '.txt,.md,.pdf,.docx,.epub',
         multiple: true,
@@ -1660,7 +1761,7 @@ export function createCompilerSection(doc, {
         size: isDisclosure ? 'xs' : 'sm',
         disabled: true,
         className: isDisclosure ? 'st-vault-rag-compile-btn' : 'textAlignCenter st-vault-rag-compile-btn',
-        title: 'Optional AI wiki-splitter: send one or more raw documents to your selected Compiler LLM to generate cross-linked wiki pages',
+        title: 'Upload one or more raw documents to your selected Compiler LLM to generate cross-linked wiki pages',
     });
 
     const cancelBtnEl = createButton(doc, {
@@ -1670,7 +1771,7 @@ export function createCompilerSection(doc, {
         variant: 'destructive',
         size: isDisclosure ? 'xs' : 'sm',
         className: isDisclosure ? 'st-vault-rag-danger-btn' : 'textAlignCenter st-vault-rag-danger-btn',
-        title: 'Abort the currently running AI Wiki Compiler operation',
+        title: 'Abort the currently running AI Wiki Builder operation',
     });
     setHiddenFlag(cancelBtnEl, true);
 
@@ -1680,7 +1781,7 @@ export function createCompilerSection(doc, {
     if (isDisclosure) {
         compileActiveNoteBtnEl = createButton(doc, {
             id: resolvedIds.compileActiveNoteBtnId,
-            label: 'AI Split Open Note to Wiki',
+            label: 'AI Split Open Note',
             icon: 'fa-sitemap',
             variant: 'secondary',
             size: 'xs',
@@ -1718,7 +1819,7 @@ export function createCompilerSection(doc, {
         const mergeRow = createFieldRow(doc, {
             label: 'Merge open note into:',
             forId: resolvedIds.mergeTargetId,
-            controlNode: mergeTargetEl,
+            controlNode: wrapSelectWithCaret(doc, mergeTargetEl),
             className: 'st-vault-rag-modal-compiler-row st-vault-rag-modal-merge-row',
         });
         mergeRow.setDisabled(true);
@@ -3380,7 +3481,7 @@ export function createNotePropertiesPanel(doc, {
     const typeRow = createFieldRow(doc, {
         label: 'Type:',
         forId: 'st_vault_rag_prop_type',
-        controlNode: typeSelect,
+        controlNode: wrapSelectWithCaret(doc, typeSelect),
     });
     append(disc.bodyEl, typeRow.root);
 
@@ -3405,7 +3506,7 @@ export function createNotePropertiesPanel(doc, {
     const visRow = createFieldRow(doc, {
         label: 'Visibility:',
         forId: 'st_vault_rag_prop_visibility',
-        controlNode: visibilitySelect,
+        controlNode: wrapSelectWithCaret(doc, visibilitySelect),
     });
     append(disc.bodyEl, visRow.root);
 
@@ -3515,7 +3616,7 @@ export function createNotePropertiesPanel(doc, {
         onClick: () => addRelationFromInputs(),
     });
 
-    append(relControlsRow, relPredicateSelect);
+    append(relControlsRow, wrapSelectWithCaret(doc, relPredicateSelect, 'st-vault-rag-rel-predicate-wrap'));
     append(relControlsRow, relTargetInput);
     append(relControlsRow, relAddBtn);
 
@@ -4412,7 +4513,7 @@ export function createVaultManagerWorkspace(doc, {
 
     append(primaryCluster, enableLabel);
     append(primaryCluster, vaultLabel);
-    append(primaryCluster, vaultSelect);
+    append(primaryCluster, wrapSelectWithCaret(doc, vaultSelect, 'flex1 st-vault-rag-vault-select-wrap'));
 
     const manageCluster = createEl(doc, 'div');
     addClasses(manageCluster, 'st-vault-rag-modal-topbar-manage');
@@ -4420,7 +4521,7 @@ export function createVaultManagerWorkspace(doc, {
     const createNameInput = createEl(doc, 'input');
     if (createNameInput) {
         createNameInput.id = 'st_vault_rag_modal_create_name';
-        addClasses(createNameInput, 'text_pole', 'flex1');
+        addClasses(createNameInput, 'text_pole', 'flex1', 'st-vault-rag-create-vault-input');
         setAttr(createNameInput, 'type', 'text');
         if ('type' in createNameInput) createNameInput.type = 'text';
         setAttr(createNameInput, 'placeholder', 'new-vault-id');
@@ -4438,9 +4539,9 @@ export function createVaultManagerWorkspace(doc, {
         id: 'st_vault_rag_modal_delete_vault_btn',
         label: 'Delete Vault',
         icon: 'fa-trash',
-        variant: 'destructive',
+        variant: 'ghost',
         size: 'xs',
-        className: 'st-vault-rag-danger-btn',
+        className: 'st-vault-rag-danger-btn st-vault-rag-danger-ghost',
         title: 'Delete selected vault and all its notes',
     });
 
@@ -4452,84 +4553,29 @@ export function createVaultManagerWorkspace(doc, {
     append(topBar, manageCluster);
     append(modalEl, topBar);
 
-    // 2. Context & Retrieval Banner
-    const contextBanner = createEl(doc, 'div');
-    if (contextBanner) contextBanner.id = 'st_vault_rag_modal_context_banner';
-    addClasses(contextBanner, 'st-vault-rag-context-banner');
-
-    const bannerRow = createEl(doc, 'div');
-    addClasses(bannerRow, 'st-vault-rag-banner-row');
-
-    const tiersSummaryEl = createEl(doc, 'span');
-    if (tiersSummaryEl) tiersSummaryEl.id = 'st_vault_rag_modal_tiers_summary';
-    addClasses(tiersSummaryEl, 'st-vault-rag-banner-item');
-
-    const targetBannerEl = createBadge(doc, {
-        id: 'st_vault_rag_modal_target_banner',
-        tone: 'accent',
-        className: 'st-vault-rag-target-banner',
-    });
-
-    const retrievalWrap = createEl(doc, 'span');
-    addClasses(retrievalWrap, 'st-vault-rag-banner-retrieval');
-
-    const retrievalSummaryEl = createEl(doc, 'span');
-    if (retrievalSummaryEl) retrievalSummaryEl.id = 'st_vault_rag_modal_retrieval_summary';
-    addClasses(retrievalSummaryEl, 'st-vault-rag-banner-item');
-
-    const togglePreviewBtn = createButton(doc, {
-        id: 'st_vault_rag_modal_toggle_preview_btn',
-        label: 'Last Retrieval',
-        variant: 'outline',
-        size: 'xs',
-        className: 'st-vault-rag-mini-btn',
-        attrs: { 'aria-expanded': 'false' },
-    });
-
-    append(retrievalWrap, retrievalSummaryEl);
-    append(retrievalWrap, togglePreviewBtn);
-    append(bannerRow, tiersSummaryEl);
-    append(bannerRow, targetBannerEl);
-    append(bannerRow, retrievalWrap);
-
-    const modalPreview = createRetrievalPreview(doc, {
-        id: 'st_vault_rag_modal_last_preview',
-        boxId: 'st_vault_rag_modal_last_preview_box',
-        hidden: true,
-        rows: 4,
-    });
-    const modalPinnedNoticeEl = createStatusLine(doc, {
-        id: 'st_vault_rag_modal_pinned_notice',
-        className: 'st-vault-rag-pinned-notice',
-    });
-    setHiddenFlag(modalPinnedNoticeEl, true);
-
-    append(contextBanner, bannerRow);
-    append(contextBanner, modalPinnedNoticeEl);
-    append(contextBanner, modalPreview.root);
-    append(modalEl, contextBanner);
-
-    // 3. Unified "Import & AI Tools" Disclosure
+    // 2. Peer 1-Click Utility Drawers: Direct Import (0 LLM) & AI Wiki Builder (Import, Split & Merge)
     const modalIngest = createDisclosure(doc, {
         id: 'st_vault_rag_modal_ingest_details',
         summaryId: 'st_vault_rag_modal_ingest_summary',
-        summary: 'Import & AI Tools',
+        summary: 'Direct Import',
+        tag: '0 LLM',
         open: false,
         className: 'st-vault-rag-modal-ingest',
         bodyClassName: 'st-vault-rag-modal-ingest-body',
     });
     const modalImport = createImportToolbar(doc, { layout: 'bar' });
-    const modalCompiler = createCompilerSection(doc, {
-        layout: 'disclosure',
-        inline: true,
-        defaultApiUrl: defaultCompilerApiUrl,
-    });
     const ingestBody = modalIngest.bodyEl || modalIngest.root;
     append(ingestBody, modalImport.root);
-    append(ingestBody, modalCompiler.root);
     append(modalEl, modalIngest.root);
 
-    // 4. Inline Confirmation & Unsaved Guard Strip
+    const modalCompiler = createCompilerSection(doc, {
+        layout: 'disclosure',
+        inline: false,
+        defaultApiUrl: defaultCompilerApiUrl,
+    });
+    append(modalEl, modalCompiler.root);
+
+    // 3. Inline Confirmation & Unsaved Guard Strip
     const confirmBarRes = createConfirmBar(doc, {
         id: 'st_vault_rag_modal_confirm_bar',
         messageId: 'st_vault_rag_modal_confirm_message',
@@ -4576,20 +4622,30 @@ export function createVaultManagerWorkspace(doc, {
     });
     append(modalEl, confirmBarRes.root);
 
-    // 5. Master-Detail Workspace
+    // 3b. Live Activity / Upload Progress Strip (hidden when idle; instant <400ms feedback during imports/sync)
+    const modalActivity = createActivityBar(doc, {
+        id: 'st_vault_rag_modal_activity_bar',
+        hidden: true,
+        className: 'st-vault-rag-modal-activity-bar',
+    });
+    append(modalEl, modalActivity.root);
+
+    // 4. Master-Detail Workspace
     const modalGrid = createEl(doc, 'div');
     addClasses(modalGrid, 'st-vault-rag-modal-grid');
 
     const leftPane = createEl(doc, 'div');
-    addClasses(leftPane, 'st-vault-rag-modal-pane');
+    addClasses(leftPane, 'st-vault-rag-modal-pane', 'st-vault-rag-browser-pane');
 
     const searchRow = createEl(doc, 'div');
     addClasses(searchRow, 'st-vault-rag-browser-search-row');
 
+    const searchIconEl = createIcon(doc, 'fa-magnifying-glass', 'st-vault-rag-search-icon');
+
     const filterInput = createEl(doc, 'input');
     if (filterInput) {
         filterInput.id = 'st_vault_rag_modal_filter';
-        addClasses(filterInput, 'text_pole', 'flex1');
+        addClasses(filterInput, 'text_pole', 'flex1', 'st-vault-rag-search-input');
         setAttr(filterInput, 'type', 'text');
         if ('type' in filterInput) filterInput.type = 'text';
         const searchPlaceholder = 'Search title, tags, aliases, or note text...';
@@ -4609,6 +4665,7 @@ export function createVaultManagerWorkspace(doc, {
     });
     setHiddenFlag(filterClearBtn, true);
 
+    append(searchRow, searchIconEl);
     append(searchRow, filterInput);
     append(searchRow, filterClearBtn);
 
@@ -4670,9 +4727,9 @@ export function createVaultManagerWorkspace(doc, {
         ],
     );
 
-    append(browserControls, typeFilterSelect);
-    append(browserControls, stateFilterSelect);
-    append(browserControls, sortSelect);
+    append(browserControls, wrapSelectWithCaret(doc, typeFilterSelect, 'st-vault-rag-browser-select-wrap'));
+    append(browserControls, wrapSelectWithCaret(doc, stateFilterSelect, 'st-vault-rag-browser-select-wrap'));
+    append(browserControls, wrapSelectWithCaret(doc, sortSelect, 'st-vault-rag-browser-select-wrap'));
 
     const browserMetaRow = createEl(doc, 'div');
     addClasses(browserMetaRow, 'st-vault-rag-browser-meta');
@@ -4710,19 +4767,17 @@ export function createVaultManagerWorkspace(doc, {
     const rightPane = createEl(doc, 'div');
     addClasses(rightPane, 'st-vault-rag-modal-pane', 'st-vault-rag-workbench-pane');
 
-    const editorPathBar = createEl(doc, 'div');
-    addClasses(editorPathBar, 'st-vault-rag-modal-bar', 'st-vault-rag-editor-path-bar');
+    // Unified Workbench Toolbar (Mode Segmented Control + Status & Primary/Secondary Note Actions)
+    const workbenchToolbar = createEl(doc, 'div');
+    addClasses(workbenchToolbar, 'st-vault-rag-modal-bar', 'st-vault-rag-workbench-toolbar');
 
-    const notePathInput = createEl(doc, 'input');
-    if (notePathInput) {
-        notePathInput.id = 'st_vault_rag_modal_note_path';
-        addClasses(notePathInput, 'text_pole', 'flex1');
-        setAttr(notePathInput, 'type', 'text');
-        if ('type' in notePathInput) notePathInput.type = 'text';
-        setAttr(notePathInput, 'placeholder', 'folder/note-name.md');
-        if ('placeholder' in notePathInput) notePathInput.placeholder = 'folder/note-name.md';
-        setAttr(notePathInput, 'aria-label', 'Note relative path');
-    }
+    const modeBarRes = createSegmentedModeBar(doc, {
+        id: 'st_vault_rag_editor_mode_bar',
+        mode: 'read',
+    });
+
+    const editorActionsBar = createEl(doc, 'div');
+    addClasses(editorActionsBar, 'st-vault-rag-editor-actions');
 
     const dirtyBadgeEl = createBadge(doc, {
         id: 'st_vault_rag_modal_dirty_badge',
@@ -4732,17 +4787,11 @@ export function createVaultManagerWorkspace(doc, {
         live: 'polite',
         className: 'st-vault-rag-dirty-badge',
     });
-    append(editorPathBar, notePathInput);
-    append(editorPathBar, dirtyBadgeEl);
-
-    const editorActionsBar = createEl(doc, 'div');
-    addClasses(editorActionsBar, 'st-vault-rag-modal-bar', 'st-vault-rag-editor-actions');
-
     const newNoteBtn = createButton(doc, {
         id: 'st_vault_rag_modal_new_note_btn',
         label: 'New Note',
         icon: 'fa-file-circle-plus',
-        variant: 'secondary',
+        variant: 'ghost',
         size: 'sm',
     });
     const saveNoteBtn = createButton(doc, {
@@ -4758,19 +4807,37 @@ export function createVaultManagerWorkspace(doc, {
         id: 'st_vault_rag_modal_delete_note_btn',
         label: 'Delete Note',
         icon: 'fa-trash',
-        variant: 'destructive',
+        variant: 'ghost',
         size: 'sm',
-        className: 'st-vault-rag-danger-btn',
+        className: 'st-vault-rag-danger-btn st-vault-rag-danger-ghost',
         title: 'Delete active note',
     });
+    append(editorActionsBar, dirtyBadgeEl);
     append(editorActionsBar, newNoteBtn);
     append(editorActionsBar, saveNoteBtn);
     append(editorActionsBar, deleteNoteBtn);
 
-    const modeBarRes = createSegmentedModeBar(doc, {
-        id: 'st_vault_rag_editor_mode_bar',
-        mode: 'read',
-    });
+    append(workbenchToolbar, modeBarRes.root);
+    append(workbenchToolbar, editorActionsBar);
+
+    // Quiet Document Path Breadcrumb Bar
+    const editorPathBar = createEl(doc, 'div');
+    addClasses(editorPathBar, 'st-vault-rag-modal-bar', 'st-vault-rag-editor-path-bar');
+
+    const pathIconEl = createIcon(doc, 'fa-file-lines', 'st-vault-rag-path-icon');
+
+    const notePathInput = createEl(doc, 'input');
+    if (notePathInput) {
+        notePathInput.id = 'st_vault_rag_modal_note_path';
+        addClasses(notePathInput, 'text_pole', 'flex1', 'st-vault-rag-path-input');
+        setAttr(notePathInput, 'type', 'text');
+        if ('type' in notePathInput) notePathInput.type = 'text';
+        setAttr(notePathInput, 'placeholder', 'folder/note-name.md');
+        if ('placeholder' in notePathInput) notePathInput.placeholder = 'folder/note-name.md';
+        setAttr(notePathInput, 'aria-label', 'Note relative path');
+    }
+    append(editorPathBar, pathIconEl);
+    append(editorPathBar, notePathInput);
 
     const rawYamlWarningEl = createStatusLine(doc, {
         id: 'st_vault_rag_raw_yaml_warning',
@@ -4805,14 +4872,14 @@ export function createVaultManagerWorkspace(doc, {
     const ideHeadingBtn = createButton(doc, {
         id: 'st_vault_rag_ide_btn_heading',
         label: '##',
-        variant: 'outline',
+        variant: 'ghost',
         size: 'xs',
         title: 'Insert ## Heading',
     });
     const ideBoldBtn = createButton(doc, {
         id: 'st_vault_rag_ide_btn_bold',
         icon: 'fa-bold',
-        variant: 'outline',
+        variant: 'ghost',
         size: 'xs',
         title: 'Bold selection (Ctrl+B / Cmd+B)',
         attrs: { 'aria-label': 'Bold selection' },
@@ -4820,14 +4887,14 @@ export function createVaultManagerWorkspace(doc, {
     const ideWikilinkBtn = createButton(doc, {
         id: 'st_vault_rag_ide_btn_wikilink',
         label: '[[Link]]',
-        variant: 'outline',
+        variant: 'ghost',
         size: 'xs',
         title: 'Insert [[Wikilink]] (Ctrl+K / Cmd+K)',
     });
     const ideListBtn = createButton(doc, {
         id: 'st_vault_rag_ide_btn_list',
         icon: 'fa-list-ul',
-        variant: 'outline',
+        variant: 'ghost',
         size: 'xs',
         title: 'Insert bullet list item',
         attrs: { 'aria-label': 'Insert bullet list item' },
@@ -4857,7 +4924,7 @@ export function createVaultManagerWorkspace(doc, {
     append(ideToolbarEl, ideBoldBtn);
     append(ideToolbarEl, ideWikilinkBtn);
     append(ideToolbarEl, ideListBtn);
-    append(ideToolbarEl, ideSectionJumper);
+    append(ideToolbarEl, wrapSelectWithCaret(doc, ideSectionJumper, 'st-vault-rag-ide-jumper-wrap'));
     append(ideToolbarEl, ideTelemetryEl);
 
     const bodyEditorEl = createEl(doc, 'textarea');
@@ -4895,9 +4962,8 @@ export function createVaultManagerWorkspace(doc, {
         className: 'st-vault-rag-modal-status',
     });
 
+    append(rightPane, workbenchToolbar);
     append(rightPane, editorPathBar);
-    append(rightPane, editorActionsBar);
-    append(rightPane, modeBarRes.root);
     append(rightPane, rawYamlWarningEl);
     append(rightPane, readerView.root);
     append(rightPane, editPaneEl);
@@ -4908,6 +4974,73 @@ export function createVaultManagerWorkspace(doc, {
     append(modalGrid, leftPane);
     append(modalGrid, rightPane);
     append(modalEl, modalGrid);
+
+    // 5. Quiet Bottom Status Footer (Context, Pinned Gauge & Last Retrieval)
+    const contextBanner = createEl(doc, 'div');
+    if (contextBanner) contextBanner.id = 'st_vault_rag_modal_context_banner';
+    addClasses(contextBanner, 'st-vault-rag-context-banner');
+
+    const bannerRow = createEl(doc, 'div');
+    addClasses(bannerRow, 'st-vault-rag-banner-row');
+
+    const tiersSummaryEl = createEl(doc, 'span');
+    if (tiersSummaryEl) tiersSummaryEl.id = 'st_vault_rag_modal_tiers_summary';
+    addClasses(tiersSummaryEl, 'st-vault-rag-banner-item');
+
+    const targetBannerEl = createBadge(doc, {
+        id: 'st_vault_rag_modal_target_banner',
+        tone: 'neutral',
+        className: 'st-vault-rag-target-banner',
+    });
+
+    const modalPinnedNoticeEl = createStatusLine(doc, {
+        id: 'st_vault_rag_modal_pinned_notice',
+        className: 'st-vault-rag-pinned-notice st-vault-rag-modal-pinned-inline',
+    });
+    setHiddenFlag(modalPinnedNoticeEl, true);
+
+    const indexingStatusEl = createStatusLine(doc, {
+        id: 'st_vault_rag_modal_indexing_status',
+        text: '',
+        tone: 'accent',
+        className: 'st-vault-rag-indexing-status',
+    });
+    setHiddenFlag(indexingStatusEl, true);
+
+    const retrievalWrap = createEl(doc, 'span');
+    addClasses(retrievalWrap, 'st-vault-rag-banner-retrieval');
+
+    const retrievalSummaryEl = createEl(doc, 'span');
+    if (retrievalSummaryEl) retrievalSummaryEl.id = 'st_vault_rag_modal_retrieval_summary';
+    addClasses(retrievalSummaryEl, 'st-vault-rag-banner-item');
+
+    const togglePreviewBtn = createButton(doc, {
+        id: 'st_vault_rag_modal_toggle_preview_btn',
+        label: 'Last Retrieval',
+        variant: 'ghost',
+        size: 'xs',
+        className: 'st-vault-rag-mini-btn',
+        attrs: { 'aria-expanded': 'false' },
+    });
+
+    append(retrievalWrap, retrievalSummaryEl);
+    append(retrievalWrap, togglePreviewBtn);
+    append(bannerRow, tiersSummaryEl);
+    append(bannerRow, targetBannerEl);
+    append(bannerRow, indexingStatusEl);
+    append(bannerRow, modalPinnedNoticeEl);
+    append(bannerRow, retrievalWrap);
+
+    const modalPreview = createRetrievalPreview(doc, {
+        id: 'st_vault_rag_modal_last_preview',
+        boxId: 'st_vault_rag_modal_last_preview_box',
+        hidden: true,
+        rows: 4,
+    });
+
+    append(contextBanner, bannerRow);
+    append(contextBanner, modalPreview.root);
+    append(modalEl, contextBanner);
 
     return {
         modalEl,
@@ -4923,11 +5056,14 @@ export function createVaultManagerWorkspace(doc, {
         togglePreviewBtn,
         lastPreviewBox: modalPreview.root,
         lastPreviewEl: modalPreview.textareaEl,
+        indexingStatusEl,
         modalPinnedNoticeEl,
         modalIngest,
         modalImport,
         modalCompiler,
         confirmBarRes,
+        modalActivity,
+        modalActivityEl: modalActivity.root,
         filterInput,
         filterClearBtn,
         typeFilterSelect,

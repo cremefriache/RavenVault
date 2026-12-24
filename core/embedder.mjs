@@ -10,10 +10,9 @@
  *   2. `'lexical'`: Zero-model mode (`null` embeddings) — runs Gazetteer + SQLite FTS5 BM25 + 1-Hop Links.
  *   3. `'openai'`: Calls an external OpenAI-compatible `/v1/embeddings` endpoint.
  */
-import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 export const DEFAULT_TRANSFORMERS_MODEL = 'Xenova/all-mpnet-base-v2';
 export const DEFAULT_SHARED_CACHE_DIR = path.join(os.tmpdir(), 'ravenvault-transformers-cache');
@@ -46,8 +45,205 @@ function sanitizeUpstreamErrorMessage(raw, apiKey = '') {
     return text.slice(0, 240) || 'Upstream embeddings request failed.';
 }
 
-const extractorCache = new Map();
-const pendingExtractorInits = new Map();
+let workerState = null;
+let nextRpcId = 1;
+
+function resolveTransformersCacheDir(cacheDir = null) {
+    return cacheDir
+        || (globalThis.DATA_ROOT ? path.join(globalThis.DATA_ROOT, '_cache') : DEFAULT_SHARED_CACHE_DIR);
+}
+
+function buildTransformersRoots(hostDirs = []) {
+    return [
+        process.cwd(),
+        ...(Array.isArray(hostDirs) ? hostDirs : []),
+        process.env.SILLYTAVERN_DIR || '',
+    ].filter(Boolean);
+}
+
+function failWorkerState(state, error) {
+    if (!state || state.closed) return;
+    state.closed = true;
+    if (workerState === state) {
+        workerState = null;
+    }
+    state.highQueue.length = 0;
+    state.lowQueue.length = 0;
+    state.inFlightLow = false;
+    const pending = [...state.pendingRpcs.values()];
+    state.pendingRpcs.clear();
+    if (!state.disposing) {
+        try {
+            state.worker.unref();
+        } catch {
+            // Worker may already be exiting.
+        }
+    }
+    for (const entry of pending) {
+        entry.reject(error);
+    }
+}
+
+function pumpWorkerQueues(state) {
+    if (!state || state.closed || state.disposing) return;
+    while (state.highQueue.length > 0) {
+        const entry = state.highQueue.shift();
+        try {
+            state.worker.postMessage(entry.payload);
+        } catch (err) {
+            state.pendingRpcs.delete(entry.id);
+            if (state.pendingRpcs.size === 0 && !state.disposing) {
+                try {
+                    state.worker.unref();
+                } catch {}
+            }
+            entry.reject(err);
+        }
+    }
+    if (!state.inFlightLow && state.lowQueue.length > 0) {
+        const entry = state.lowQueue.shift();
+        state.inFlightLow = true;
+        try {
+            state.worker.postMessage(entry.payload);
+        } catch (err) {
+            state.inFlightLow = false;
+            state.pendingRpcs.delete(entry.id);
+            if (state.pendingRpcs.size === 0 && !state.disposing) {
+                try {
+                    state.worker.unref();
+                } catch {}
+            }
+            entry.reject(err);
+            pumpWorkerQueues(state);
+        }
+    }
+}
+
+function sanitizeWorkerExecArgv(argv = process.execArgv) {
+    const out = [];
+    for (let i = 0; i < argv.length; i++) {
+        const arg = String(argv[i] ?? '');
+        if (arg === '--input-type' || arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print') {
+            i += 1;
+            continue;
+        }
+        if (arg.startsWith('--input-type=') || arg.startsWith('--eval=') || arg.startsWith('--print=')) {
+            continue;
+        }
+        out.push(arg);
+    }
+    return out;
+}
+
+function ensureEmbedderWorker() {
+    if (workerState && !workerState.closed && !workerState.disposing) {
+        return workerState;
+    }
+    const worker = new Worker(new URL('./embedder-worker.mjs', import.meta.url), {
+        execArgv: sanitizeWorkerExecArgv(),
+    });
+    worker.unref();
+
+    const state = {
+        worker,
+        pendingRpcs: new Map(),
+        highQueue: [],
+        lowQueue: [],
+        inFlightLow: false,
+        disposing: false,
+        closed: false,
+    };
+
+    worker.on('message', msg => {
+        if (!msg || typeof msg !== 'object') return;
+        const entry = state.pendingRpcs.get(msg.id);
+        if (!entry) return;
+        state.pendingRpcs.delete(msg.id);
+        if (entry.priority === 'low') {
+            state.inFlightLow = false;
+        }
+        if (state.pendingRpcs.size === 0 && !state.disposing && !state.closed) {
+            try {
+                state.worker.unref();
+            } catch {}
+        }
+        if (!state.disposing && !state.closed) {
+            pumpWorkerQueues(state);
+        }
+        if (msg.ok) {
+            const vecs = Array.isArray(msg.embeddings)
+                ? msg.embeddings.map(v => (v == null ? null : (v instanceof Float32Array ? v : new Float32Array(v))))
+                : [];
+            entry.resolve(vecs);
+        } else {
+            const err = new Error(msg.error || 'Embedder worker request failed.');
+            if (msg.statusCode) err.statusCode = msg.statusCode;
+            entry.reject(err);
+        }
+    });
+
+    worker.on('error', err => {
+        failWorkerState(state, err instanceof Error ? err : new Error(String(err)));
+    });
+
+    worker.on('messageerror', err => {
+        failWorkerState(state, err instanceof Error ? err : new Error(String(err)));
+    });
+
+    worker.on('exit', code => {
+        if (state.disposing) return;
+        failWorkerState(state, new Error(`Embedder worker exited unexpectedly (code ${code}).`));
+    });
+
+    workerState = state;
+    return state;
+}
+
+function submitWorkerEmbedBatch(payload, priority = 'high') {
+    const state = ensureEmbedderWorker();
+    const id = nextRpcId++;
+    const normalizedPriority = priority === 'low' ? 'low' : 'high';
+    return new Promise((resolve, reject) => {
+        const entry = {
+            id,
+            priority: normalizedPriority,
+            payload: {
+                ...payload,
+                id,
+                op: 'embedBatch',
+                priority: normalizedPriority,
+            },
+            resolve,
+            reject,
+        };
+        const prevSize = state.pendingRpcs.size;
+        state.pendingRpcs.set(id, entry);
+        if (prevSize === 0) {
+            try {
+                state.worker.ref();
+            } catch {}
+        }
+        if (normalizedPriority === 'low') {
+            state.lowQueue.push(entry);
+        } else {
+            state.highQueue.push(entry);
+        }
+        pumpWorkerQueues(state);
+    });
+}
+
+export async function disposeEmbedderWorker() {
+    const state = workerState;
+    if (!state) return;
+    workerState = null;
+    state.disposing = true;
+    failWorkerState(state, new Error('Embedder worker disposed.'));
+    try {
+        await state.worker.terminate();
+    } catch {
+        // Ignore termination errors if worker already exited.
+    }
+}
 
 function l2Normalize(vec) {
     const out = new Float32Array(vec.length);
@@ -95,66 +291,6 @@ export function cosineDotNormalized(a, b) {
     return dot;
 }
 
-async function resolveTransformersExtractor({
-    model = DEFAULT_TRANSFORMERS_MODEL,
-    cacheDir = null,
-    localFilesOnly = false,
-    hostDirs = [],
-} = {}) {
-    const resolvedCache = cacheDir
-        || (globalThis.DATA_ROOT ? path.join(globalThis.DATA_ROOT, '_cache') : DEFAULT_SHARED_CACHE_DIR);
-    const cacheKey = `${model}::${resolvedCache}::${localFilesOnly ? 'local' : 'net'}`;
-
-    if (extractorCache.has(cacheKey)) {
-        return extractorCache.get(cacheKey);
-    }
-    if (pendingExtractorInits.has(cacheKey)) {
-        return pendingExtractorInits.get(cacheKey);
-    }
-
-    const roots = [
-        process.cwd(),
-        ...hostDirs.filter(Boolean),
-        process.env.SILLYTAVERN_DIR || '',
-    ];
-
-    // Isolated from SillyTavern's `src/transformers.js` shared `tasks['feature-extraction'].pipeline` slot
-    // so Stock Vectors loading Jina never disposes our ONNX session (`invalid session id`) or vice versa.
-    const initPromise = (async () => {
-        for (const root of roots) {
-            const pkgEntry = path.join(root, 'node_modules', 'sillytavern-transformers', 'src', 'transformers.js');
-            const distDir = path.join(root, 'node_modules', 'sillytavern-transformers', 'dist') + path.sep;
-            if (!existsSync(pkgEntry)) continue;
-
-            const fetchPatchPath = path.join(root, 'src', 'fetch-patch.js');
-            if (existsSync(fetchPatchPath)) {
-                await import(pathToFileURL(fetchPatchPath).href).catch(() => {});
-            }
-
-            const { pipeline, env } = await import(pathToFileURL(pkgEntry).href);
-            env.backends.onnx.wasm.numThreads = 1;
-            env.backends.onnx.wasm.wasmPaths = distDir;
-
-            const extractor = await pipeline('feature-extraction', model, {
-                cache_dir: resolvedCache,
-                quantized: true,
-                local_files_only: localFilesOnly,
-            });
-            extractorCache.set(cacheKey, extractor);
-            return extractor;
-        }
-
-        throw new Error('Cannot locate sillytavern-transformers in SillyTavern checkout.');
-    })();
-
-    pendingExtractorInits.set(cacheKey, initPromise);
-    try {
-        return await initPromise;
-    } finally {
-        pendingExtractorInits.delete(cacheKey);
-    }
-}
-
 /**
  * Creates a unified embedder instance with automatic graceful fallback if requested.
  */
@@ -185,15 +321,16 @@ export function createVaultEmbedder({
         ? Math.floor(Number(maxOpenAiBatchSize))
         : 64;
 
-    async function embedSingleTransformers(text) {
-        const extractor = await resolveTransformersExtractor({
+    async function embedBatchTransformers(texts, priority = 'high') {
+        const resolvedCache = resolveTransformersCacheDir(cacheDir);
+        const roots = buildTransformersRoots(hostDirs);
+        return submitWorkerEmbedBatch({
             model: effectiveModel,
-            cacheDir,
-            localFilesOnly,
-            hostDirs,
-        });
-        const res = await extractor(String(text ?? ''), { pooling: 'mean', normalize: true });
-        return l2Normalize(res.data);
+            cacheDir: resolvedCache,
+            localFilesOnly: Boolean(localFilesOnly),
+            roots,
+            texts,
+        }, priority);
     }
 
     async function embedBatchOpenAi(texts) {
@@ -284,15 +421,17 @@ export function createVaultEmbedder({
         get fallbackReason() {
             return fallbackReason;
         },
-        async embedText(text) {
+        async embedText(text, opts = {}) {
             if (activeMode === 'lexical') return null;
+            const priority = opts?.priority === 'low' ? 'low' : 'high';
             try {
                 let vec = null;
                 if (activeMode === 'openai') {
                     const [first] = await embedBatchOpenAi([String(text ?? '')]);
                     vec = first ?? null;
                 } else {
-                    vec = await embedSingleTransformers(text);
+                    const [first] = await embedBatchTransformers([String(text ?? '')], priority);
+                    vec = first ?? null;
                 }
                 fallbackReason = null;
                 return vec;
@@ -304,18 +443,16 @@ export function createVaultEmbedder({
                 throw error;
             }
         },
-        async embedBatch(texts) {
+        async embedBatch(texts, opts = {}) {
             if (!Array.isArray(texts) || texts.length === 0) return [];
             if (activeMode === 'lexical') return texts.map(() => null);
+            const priority = opts?.priority === 'low' ? 'low' : 'high';
             try {
                 let out;
                 if (activeMode === 'openai') {
                     out = await embedBatchOpenAi(texts.map(t => String(t ?? '')));
                 } else {
-                    out = [];
-                    for (const t of texts) {
-                        out.push(await embedSingleTransformers(t));
-                    }
+                    out = await embedBatchTransformers(texts.map(t => String(t ?? '')), priority);
                 }
                 fallbackReason = null;
                 return out;

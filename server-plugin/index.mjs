@@ -34,7 +34,7 @@ import {
     prepareNoteMerge,
     readExistingVaultWikiContext,
 } from '../core/doc-compiler.mjs';
-import { createVaultEmbedder, DEFAULT_TRANSFORMERS_MODEL } from '../core/embedder.mjs';
+import { createVaultEmbedder, DEFAULT_TRANSFORMERS_MODEL, disposeEmbedderWorker } from '../core/embedder.mjs';
 import { convertLorebookToMarkdownNotes } from '../core/lorebook-converter.mjs';
 import {
     composeMarkdownNote,
@@ -44,7 +44,7 @@ import {
 } from '../core/markdown-parser.mjs';
 import { buildPageLookupMaps, ObsidianVaultIndex, queryVaultNeighborsUnified, queryVaultsUnified, readVaultPageUnified } from '../core/vault-index.mjs';
 
-export const PLUGIN_VERSION = '1.4.0';
+export const PLUGIN_VERSION = '1.4.1';
 
 export const PLUGIN_CAPABILITIES = Object.freeze({
     agentTools: true,
@@ -803,7 +803,7 @@ async function drainAndCloseEntry(entry) {
     await Promise.resolve(entry.idx.close()).catch(() => {});
 }
 
-async function acquireVaultIndexWithResolved(req, resolved, emb) {
+async function acquireVaultIndexWithResolved(req, resolved, emb, { requireEmbeddings = true } = {}) {
     const cacheKey = `${resolved.dbPath}::${emb.signature}`;
 
     if (!dbOpenLocks.has(resolved.dbPath) && openIndexes.has(cacheKey)) {
@@ -859,7 +859,7 @@ async function acquireVaultIndexWithResolved(req, resolved, emb) {
                 });
                 try {
                     await created.open();
-                    await created.syncVault();
+                    await created.syncVault({ waitForEmbeddings: requireEmbeddings });
                     created.startWatcher();
                     const entry = {
                         idx: created,
@@ -892,6 +892,7 @@ async function acquireVaultIndex(req, {
     embedderModel = '',
     embedderApiUrl = '',
     embedderSecretKey = '',
+    requireEmbeddings = true,
 } = {}) {
     const emb = await resolveEmbedderOptions(req, {
         embedderMode,
@@ -900,7 +901,7 @@ async function acquireVaultIndex(req, {
         embedderSecretKey,
     });
     const resolved = await resolveVaultPaths(req, vaultId, externalPath);
-    return acquireVaultIndexWithResolved(req, resolved, emb);
+    return acquireVaultIndexWithResolved(req, resolved, emb, { requireEmbeddings });
 }
 
 async function withVaultIndex(req, options, fn) {
@@ -948,7 +949,7 @@ function validateTierItems(req, rawItems) {
     return validatedItems;
 }
 
-async function withResolvedTierIndexes(req, rawItems, fn) {
+async function withResolvedTierIndexes(req, rawItems, fn, { requireEmbeddings = true } = {}) {
     const validatedItems = validateTierItems(req, rawItems);
     const tierSpecs = [];
     const seenDbPaths = new Set();
@@ -972,7 +973,7 @@ async function withResolvedTierIndexes(req, rawItems, fn) {
     const leasesByDbPath = new Map();
     try {
         for (const spec of acquireOrder) {
-            const lease = await acquireVaultIndexWithResolved(req, spec.resolved, spec.emb);
+            const lease = await acquireVaultIndexWithResolved(req, spec.resolved, spec.emb, { requireEmbeddings });
             leasesByDbPath.set(spec.resolved.dbPath, lease);
         }
 
@@ -1461,9 +1462,18 @@ export async function init(router) {
 
             const prefix = indexRoot.endsWith(path.sep) ? indexRoot : `${indexRoot}${path.sep}`;
             let activeIndexes = 0;
+            const indexingProgress = {};
             for (const entry of openIndexes.values()) {
                 if (path.resolve(entry.idx.dbPath).startsWith(prefix)) {
                     activeIndexes += 1;
+                    if (!entry.idx._closed) {
+                        Object.defineProperty(indexingProgress, entry.resolved.vaultId, {
+                            value: entry.idx.getIndexingStatus(),
+                            enumerable: true,
+                            writable: true,
+                            configurable: true,
+                        });
+                    }
                 }
             }
 
@@ -1476,6 +1486,7 @@ export async function init(router) {
                 activeIndexes,
                 totalNotes,
                 vaultCounts,
+                indexingProgress,
             });
         } catch (err) {
             sendError(res, err);
@@ -1652,9 +1663,10 @@ export async function init(router) {
                     vaultId: req.body?.vaultId,
                     externalPath: req.body?.externalPath,
                     ...extractEmbedderPayload(req.body),
+                    requireEmbeddings: false,
                 },
                 async ({ idx, resolved }) => {
-                    await idx.ensureFresh();
+                    await idx.ensureFresh({ requireEmbeddings: false });
                     const rawNotes = idx.db
                         .prepare(`
                             SELECT
@@ -1754,9 +1766,10 @@ export async function init(router) {
                     vaultId: req.body?.vaultId,
                     externalPath: req.body?.externalPath,
                     ...extractEmbedderPayload(req.body),
+                    requireEmbeddings: false,
                 },
                 async ({ idx, resolved }) => {
-                    await idx.ensureFresh();
+                    await idx.ensureFresh({ requireEmbeddings: false });
                     const byRelPath = new Map();
                     const ftsExpr = buildVaultBrowserFtsQuery(rawQuery);
                     if (ftsExpr) {
@@ -1843,10 +1856,11 @@ export async function init(router) {
                     vaultId: req.body?.vaultId,
                     externalPath: req.body?.externalPath,
                     ...extractEmbedderPayload(req.body),
+                    requireEmbeddings: false,
                 },
                 async ({ idx, resolved }) => {
                     const { cleanRel } = await validateNotePath(resolved.vaultDir, req.body?.relPath, { mustExist: false });
-                    await idx.ensureFresh();
+                    await idx.ensureFresh({ requireEmbeddings: false });
                     const pageRow = idx.db
                         .prepare('SELECT is_constant FROM pages WHERE rel_path = ?')
                         .get(cleanRel);
@@ -1916,10 +1930,11 @@ export async function init(router) {
                     vaultId: req.body?.vaultId,
                     externalPath: req.body?.externalPath,
                     ...extractEmbedderPayload(req.body),
+                    requireEmbeddings: false,
                 },
                 async ({ idx, resolved }) => {
                     const { cleanRel } = await validateNotePath(resolved.vaultDir, req.body?.relPath, { mustExist: false });
-                    await idx.ensureFresh();
+                    await idx.ensureFresh({ requireEmbeddings: false });
                     const metaPath = await getVaultMetaPath(req, resolved.vaultId);
                     const result = await withMetaLock(metaPath, async () => {
                         const meta = await readVaultMeta(metaPath);
@@ -1964,20 +1979,10 @@ export async function init(router) {
 
     router.post('/notes/read', async (req, res) => {
         try {
-            const payload = await withVaultIndex(
-                req,
-                {
-                    vaultId: req.body?.vaultId,
-                    externalPath: req.body?.externalPath,
-                    ...extractEmbedderPayload(req.body),
-                },
-                async ({ resolved }) => {
-                    const { cleanRel, targetAbs } = await validateNotePath(resolved.vaultDir, req.body?.relPath, { mustExist: true });
-                    const content = await readFile(targetAbs, 'utf8');
-                    return { ok: true, vaultId: resolved.vaultId, relPath: cleanRel, content };
-                },
-            );
-            res.json(payload);
+            const resolved = await resolveVaultPaths(req, req.body?.vaultId, req.body?.externalPath);
+            const { cleanRel, targetAbs } = await validateNotePath(resolved.vaultDir, req.body?.relPath, { mustExist: true });
+            const content = await readFile(targetAbs, 'utf8');
+            res.json({ ok: true, vaultId: resolved.vaultId, relPath: cleanRel, content });
         } catch (err) {
             sendError(res, err);
         }
@@ -2024,9 +2029,10 @@ export async function init(router) {
                     vaultId: req.body?.vaultId,
                     externalPath: req.body?.externalPath,
                     ...extractEmbedderPayload(req.body),
+                    requireEmbeddings: false,
                 },
                 async ({ idx, resolved }) => {
-                    await idx.ensureFresh();
+                    await idx.ensureFresh({ requireEmbeddings: false });
 
                     let cleanRel;
                     let content;
@@ -2309,7 +2315,7 @@ export async function init(router) {
                 priorContextText: req.body?.priorContextText ?? '',
                 activeCharacter: req.body?.activeCharacter ?? '',
                 characterMode: req.body?.characterMode ?? 'character',
-                tokenBudget: Number(req.body?.tokenBudget) > 0 ? Number(req.body.tokenBudget) : 450,
+                tokenBudget: Number(req.body?.tokenBudget) > 0 ? Number(req.body.tokenBudget) : 800,
                 maxPrimarySections: Number(req.body?.maxPrimarySections) > 0 ? Number(req.body.maxPrimarySections) : 5,
                 expandHops: req.body?.expandHops === false || Number(req.body?.expandHops) === 0 ? 0 : 1,
             };
@@ -2441,7 +2447,7 @@ export async function init(router) {
                 characterMode,
                 knowerContextText,
                 tokenBudget,
-            }));
+            }), { requireEmbeddings: false });
             return res.json({ ok: true, ...result });
         } catch (err) {
             return sendError(res, err);
@@ -2489,7 +2495,7 @@ export async function init(router) {
                 characterMode,
                 knowerContextText,
                 limit,
-            }));
+            }), { requireEmbeddings: false });
             return res.json({ ok: true, ...result });
         } catch (err) {
             return sendError(res, err);
@@ -2588,7 +2594,7 @@ export async function init(router) {
             const leasesByDbPath = new Map();
             try {
                 for (const spec of acquireOrder) {
-                    const lease = await acquireVaultIndexWithResolved(req, spec.resolved, spec.emb);
+                    const lease = await acquireVaultIndexWithResolved(req, spec.resolved, spec.emb, { requireEmbeddings: false });
                     leasesByDbPath.set(spec.resolved.dbPath, lease);
                 }
 
@@ -2599,7 +2605,7 @@ export async function init(router) {
 
                 for (const spec of tierSpecs) {
                     const lease = leasesByDbPath.get(spec.resolved.dbPath);
-                    await lease.idx.ensureFresh();
+                    await lease.idx.ensureFresh({ requireEmbeddings: false });
                     const metaPath = await getVaultMetaPath(req, spec.resolved.vaultId);
                     const meta = await readVaultMeta(metaPath);
                     const disabledSet = new Set(meta.disabledRelPaths);
@@ -3435,6 +3441,7 @@ export async function exit() {
             // Ignore shutdown errors.
         }
     }
+    await disposeEmbedderWorker().catch(() => {});
 }
 
 export default { info, init, exit };

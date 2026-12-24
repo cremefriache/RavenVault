@@ -24,9 +24,9 @@ const PACKAGE_VERSION = (() => {
     try {
         const pkgRaw = readFileSync(new URL('../package.json', import.meta.url), 'utf8');
         const pkg = JSON.parse(pkgRaw);
-        return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.4.0';
+        return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '1.4.1';
     } catch {
-        return '1.4.0';
+        return '1.4.1';
     }
 })();
 
@@ -393,7 +393,7 @@ export function createVaultMcpDispatcher({
                 }
                 const clampedBudget = rawArgs.tokenBudget !== undefined
                     ? Math.min(2500, Math.max(80, Math.floor(rawArgs.tokenBudget)))
-                    : 450;
+                    : 800;
                 const result = await vaultIndexModule.queryVaultsUnified({
                     tiers: freshTiers,
                     queryText: rawArgs.query,

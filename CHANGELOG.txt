@@ -1,6 +1,18 @@
 RavenVault Changelog
 ====================
 
+v1.4.1
+------
+- **Retrieval Packing, Broad-RP Precision & Default Budget (`core/vault-index.mjs` + UI / Server / CLI / MCP):**
+  - Raised the default dynamic retrieval budget (`tokenBudget`) from `450` to `800` tokens across `core`, `server-plugin`, `ui-extension`, CLI, and MCP (`450` remains selectable for compact `4k–8k` context windows), while allowing up to `3` sections per matched page at `> 600`-token budgets (and full `effectiveMaxPrimary` scaling on large compendiums) so multi-section notes are no longer truncated prematurely.
+  - Upgraded Pass 1–3 candidate packing with bounded budget-skipping and an RRF floor (`PASS_RRF_FLOOR_RATIO`), preventing a single oversized low-fit chunk from starving relevant smaller hits while keeping noise out.
+  - Upgraded 1-hop `### Connected Entities` expansion to rank neighbors by query relevance with a capped neighbor token budget and render-time snippet cap, preventing dense wiki graphs from drowning out primary chunks.
+  - Added matched-term document-frequency (DF) damping to both page-level and section-heading Gazetteer boosts so ubiquitous world nouns (e.g. a town name appearing on dozens of pages) no longer saturate specific character/quest matches.
+  - Improved everyday broad-RP precision in `core/vault-index.mjs`: suppresses zero-prose markup/stub sections (`isZeroProseStubSection`), debiases unanchored dialogue/quote chunks when their speaker is not queried, adds broad-query orientation priors favoring overview/hub sections over obscure sub-pages when no named entity is mentioned, and scopes lexical BM25 tail scoring to content terms with an anti-bleed cap.
+  - Extended FTS5 phrase tokenization to preserve underscore-separated alphanumeric codes (e.g. `CO_8`, `CO_12a`) alongside hyphenated codes.
+- **Full `2 × 2` Public *Morrowind: Bloodmoon — Raven Rock* Benchmarks & Split Charts:**
+  - Updated `README.md` with strictly apples-to-apples SillyTavern `1.20.1` + `Goetia-26B-A4B-v1.7` head-to-head results on 45 pinned public UESP pages (`~25k` tokens) across **both** Raw Single-File (`1 Big .md`) and Multi-File Wiki (`45 .md` files) layouts and **both** live 26B evaluation tracks (Lore Q&A with thinking ON and blind Everyday Roleplay with thinking OFF), illustrated by two standalone comparison charts (`assets/ravenvault-bench-raw-dump.png` and `assets/ravenvault-bench-multi-file.png`).
+
 v1.4.0
 ------
 - Completed the `v1.x` **Opt-In Read-Only Multi-Hop Tool-Calling & MCP Loop** while preserving `v1`'s 100% passive, read-only, swipe-safe guarantee:
