@@ -1,0 +1,4105 @@
+/* ==========================================================================
+   RavenVault — Archival / Native-ST Workbench Design System (v2.4)
+   Single Shared SmartTheme Token Root & Two-Box Depth Ceiling Contract
+   ========================================================================== */
+
+.ravenvault-settings,
+.ravenvault-modal,
+.ravenvault-setup-modal,
+#ravenvault_wand_container {
+    /* Host-inherited base values */
+    --rv-base-fallback: rgb(23, 23, 23);
+    --rv-base: var(--SmartThemeBlurTintColor, var(--rv-base-fallback));
+    --rv-base-solid: var(--rv-base);
+    --rv-ink: var(--SmartThemeBodyColor, rgb(228, 228, 231));
+    --rv-muted: color-mix(in srgb, var(--rv-ink) 42%, var(--SmartThemeEmColor, color-mix(in srgb, var(--rv-ink) 74%, transparent)) 58%);
+    --rv-accent: var(--SmartThemeQuoteColor, #d97706);
+    --rv-link: var(--SmartThemeUnderlineColor, var(--rv-accent));
+    --rv-shadow: var(--SmartThemeShadowColor, rgb(0, 0, 0));
+
+    /* Perceptual Surface Hierarchy */
+    --rv-bg-shell: color-mix(in srgb, var(--rv-base) 97%, var(--rv-shadow) 3%);
+    --rv-bg-plane: color-mix(in srgb, var(--rv-base) 91%, var(--rv-ink) 9%);
+    --rv-bg-popover: color-mix(in srgb, var(--rv-base-solid) 93%, var(--rv-ink) 7%);
+    --rv-bg-well: color-mix(in srgb, var(--rv-base) 88%, var(--rv-shadow) 12%);
+    --rv-control-bg: color-mix(in srgb, var(--rv-base) 88%, var(--rv-ink) 12%);
+    --rv-control-hover: color-mix(in srgb, var(--rv-base) 80%, var(--rv-ink) 20%);
+    --rv-selected: color-mix(in srgb, var(--rv-accent) 16%, var(--rv-base));
+    --rv-accent-subtle: color-mix(in srgb, var(--rv-accent) 12%, var(--rv-base));
+    --rv-accent-hover: color-mix(in srgb, var(--rv-accent) 24%, var(--rv-base));
+    --rv-accent-border: color-mix(in srgb, var(--rv-accent) 55%, var(--SmartThemeBorderColor, currentColor));
+    --rv-primary-bg: color-mix(in srgb, var(--rv-accent) 26%, var(--rv-base));
+    --rv-primary-hover: color-mix(in srgb, var(--rv-accent) 36%, var(--rv-base));
+    --rv-primary-border: color-mix(in srgb, var(--rv-accent) 72%, var(--rv-ink) 18%);
+    --rv-specular: color-mix(in srgb, var(--rv-ink) 9%, transparent);
+    --rv-elev-sm: 0 1px 2px color-mix(in srgb, var(--rv-shadow) 32%, transparent),
+                  inset 0 1px 0 var(--rv-specular);
+    --rv-elev-card: 0 2px 8px color-mix(in srgb, var(--rv-shadow) 18%, transparent),
+                    inset 0 1px 0 color-mix(in srgb, var(--rv-ink) 6%, transparent);
+
+    /* Borders & Hairline Dividers */
+    --rv-line: color-mix(in srgb, var(--rv-ink) 22%, var(--SmartThemeBorderColor, transparent));
+    --rv-line-subtle: color-mix(in srgb, var(--rv-ink) 12%, var(--SmartThemeBorderColor, transparent));
+
+    /* Semantic Tones (balanced with --rv-ink for measured >= 4.5:1 WCAG AA contrast on dark, light & yellow-accent SmartThemes) */
+    --rv-tone-accent: color-mix(in srgb, var(--rv-ink) 64%, var(--rv-accent) 36%);
+    --rv-tone-accent-bg: color-mix(in srgb, var(--rv-accent) 12%, var(--rv-base));
+    --rv-tone-accent-border: color-mix(in srgb, var(--rv-accent) 55%, var(--SmartThemeBorderColor, currentColor));
+    --rv-tone-ready: color-mix(in srgb, var(--rv-ink) 52%, #16a34a 48%);
+    --rv-tone-ready-bg: color-mix(in srgb, #16a34a 14%, var(--rv-base));
+    --rv-tone-ready-border: color-mix(in srgb, #16a34a 55%, var(--SmartThemeBorderColor, currentColor));
+    --rv-tone-warn: color-mix(in srgb, var(--rv-ink) 52%, #d97706 48%);
+    --rv-tone-warn-bg: color-mix(in srgb, #d97706 12%, var(--rv-base));
+    --rv-tone-warn-border: color-mix(in srgb, #d97706 55%, var(--SmartThemeBorderColor, currentColor));
+    --rv-tone-danger: color-mix(in srgb, var(--rv-ink) 48%, #dc2626 52%);
+    --rv-tone-danger-bg: color-mix(in srgb, #dc2626 12%, var(--rv-base));
+    --rv-tone-danger-hover: color-mix(in srgb, #dc2626 22%, var(--rv-base));
+    --rv-tone-danger-border: color-mix(in srgb, #dc2626 55%, var(--SmartThemeBorderColor, currentColor));
+
+    /* Recessed Disabled Tokens */
+    --rv-disabled-bg: color-mix(in srgb, var(--rv-base) 96%, var(--rv-ink) 4%);
+    --rv-disabled-ink: color-mix(in srgb, var(--rv-ink) 52%, transparent);
+    --rv-disabled-border: color-mix(in srgb, var(--rv-ink) 20%, transparent);
+
+    /* Spacing Scale (gap-first) */
+    --rv-space-2xs: 2px;
+    --rv-space-1: 4px;
+    --rv-space-2: 8px;
+    --rv-space-3: 12px;
+    --rv-space-4: 16px;
+    --rv-space-5: 20px;
+
+    /* Typography Scale (3 Voices — non-compounding, anchored to --mainFontSize with >= 12px floor at 15px base) */
+    --rv-font-mono: var(--monoFontFamily, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    --rv-text-xs: calc(var(--mainFontSize, 15px) * 0.80);
+    --rv-text-sm: calc(var(--mainFontSize, 15px) * 0.87);
+    --rv-text-md: calc(var(--mainFontSize, 15px) * 0.94);
+    --rv-text-base: calc(var(--mainFontSize, 15px) * 1);
+    --rv-text-lg: calc(var(--mainFontSize, 15px) * 1.08);
+    --rv-text-title: calc(var(--mainFontSize, 15px) * 1.42);
+
+    /* Corner Radii */
+    --rv-radius-xs: 4px;
+    --rv-radius-sm: 6px;
+    --rv-radius-md: 8px;
+    --rv-radius-pill: 999px;
+
+    /* Control Heights */
+    --rv-control-xs: 28px;
+    --rv-control-sm: 32px;
+    --rv-control-md: 38px;
+    --rv-control-touch: 44px;
+}
+
+/* Progressive glassmorphism contrast stabilizer: preserves SmartTheme RGB hue
+   while preventing low-alpha --SmartThemeBlurTintColor backdrops from washing out text */
+@supports (color: color(from black srgb r g b)) {
+    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, #ravenvault_wand_container) {
+        --rv-base: color(from var(--SmartThemeBlurTintColor, var(--rv-base-fallback)) srgb r g b / 0.96);
+        --rv-base-solid: color(from var(--SmartThemeBlurTintColor, var(--rv-base-fallback)) srgb r g b / 1);
+    }
+}
+
+/* ==========================================================================
+   Hidden Semantics (only permitted !important rules)
+   ========================================================================== */
+
+.ravenvault-settings [hidden],
+.ravenvault-modal [hidden],
+.ravenvault-setup-modal [hidden],
+.ravenvault-walkthrough[hidden],
+#ravenvault_connected_view[hidden],
+.ravenvault-hint[hidden],
+.ravenvault-subpanel[hidden],
+.ravenvault-modal-preview-box[hidden],
+.ravenvault-confirm-bar[hidden],
+.ravenvault-confirm-controls[hidden],
+.ravenvault-confirm-controls [hidden],
+.ravenvault-confirm-checkbox-label[hidden],
+.ravenvault-confirm-hint[hidden],
+.ravenvault-select-wrap[hidden],
+.ravenvault-confirm-actions [hidden],
+.ravenvault-menu-popover[hidden],
+.ravenvault-reader-pane[hidden],
+.ravenvault-edit-pane[hidden],
+.ravenvault-autocomplete-listbox[hidden],
+.ravenvault-indexing-status[hidden],
+.ravenvault-peer-card[hidden],
+.ravenvault-episodic-card-actions[hidden],
+.ravenvault-episodic-preflight[hidden],
+.ravenvault-status-strip[hidden],
+.ravenvault-vault-active-body[hidden],
+.ravenvault-vault-empty-prompt[hidden],
+.ravenvault-workspace-tabs[hidden],
+.ravenvault-workspace-panel[hidden],
+.ravenvault-memory-workspace[hidden],
+.ravenvault-memory-known-by-row[hidden],
+.ravenvault-memory-provenance[hidden],
+.ravenvault-memory-restricted-hint[hidden],
+.ravenvault-tab-count[hidden],
+.ravenvault-kv-warning[hidden],
+.ravenvault-tooltip[hidden] {
+    display: none !important;
+}
+
+/* ==========================================================================
+   Shells & Host Parity (zero overrides on .inline-drawer-header)
+   ========================================================================== */
+
+.ravenvault-settings,
+.ravenvault-modal,
+.ravenvault-setup-modal {
+    color: var(--rv-ink);
+}
+
+.ravenvault-modal,
+.ravenvault-setup-modal {
+    background: var(--rv-bg-shell);
+    border-radius: var(--rv-radius-sm);
+}
+
+.ravenvault-drawer-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    width: 100%;
+    min-width: 0;
+    padding: var(--rv-space-1);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-shell);
+    box-sizing: border-box;
+    container-type: inline-size;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) .gap5px,
+#ravenvault_connected_view {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) .flex-container.gap5px:not(.flexFlowColumn) {
+    flex-direction: row;
+}
+
+/* Focus rings */
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, #ravenvault_wand_container)
+    :is(a, button, input, select, textarea, summary, label.menu_button, [role="button"], [tabindex]):focus-visible {
+    outline: 2px solid var(--rv-accent);
+    outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Normalized Form Inputs, Selects, Buttons, Variants, Sizes & Disabled State
+   ========================================================================== */
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) .text_pole {
+    margin: 0;
+    box-sizing: border-box;
+    color: var(--rv-ink);
+    border-radius: var(--rv-radius-sm);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal)
+    :is(input.text_pole:not([type="checkbox"]), select.text_pole) {
+    min-width: 0;
+    max-width: 100%;
+    min-height: var(--rv-control-sm);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    font-size: var(--rv-text-sm);
+    background: var(--rv-control-bg);
+    border: 1px solid var(--rv-line);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal)
+    select.text_pole[data-size="xs"] {
+    min-height: var(--rv-control-xs);
+    padding: var(--rv-space-2xs) var(--rv-space-1);
+    font-size: var(--rv-text-xs);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) textarea.text_pole:not([readonly]) {
+    padding: var(--rv-space-2);
+    background: var(--rv-control-bg);
+    border: 1px solid var(--rv-line);
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-settings .menu_button,
+.ravenvault-setup-modal .menu_button,
+.ravenvault-modal .menu_button {
+    width: auto;
+    margin: 0;
+    filter: none;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--rv-space-1);
+    box-sizing: border-box;
+    transition: border-color 120ms cubic-bezier(0.2, 0, 0, 1),
+                color 120ms cubic-bezier(0.2, 0, 0, 1),
+                box-shadow 120ms cubic-bezier(0.2, 0, 0, 1),
+                transform 80ms cubic-bezier(0.2, 0, 0, 1),
+                opacity 120ms ease;
+}
+
+:is(.ravenvault-settings, .ravenvault-setup-modal, .ravenvault-modal)
+    .menu_button:active:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    transform: translateY(0.5px);
+}
+
+.ravenvault-settings [data-size="xs"],
+.ravenvault-modal [data-size="xs"],
+.ravenvault-setup-modal [data-size="xs"],
+.ravenvault-mini-btn {
+    min-height: var(--rv-control-xs);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    font-size: var(--rv-text-sm);
+    line-height: 1.3;
+    border-radius: var(--rv-radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--rv-space-1);
+}
+
+.ravenvault-settings [data-size="sm"],
+.ravenvault-modal [data-size="sm"],
+.ravenvault-setup-modal [data-size="sm"] {
+    min-height: var(--rv-control-sm);
+    padding: var(--rv-space-1) var(--rv-space-3);
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    border-radius: var(--rv-radius-sm);
+}
+
+.ravenvault-settings [data-size="md"],
+.ravenvault-modal [data-size="md"],
+.ravenvault-setup-modal [data-size="md"],
+.ravenvault-primary-btn,
+.ravenvault-secondary-btn {
+    min-height: var(--rv-control-md);
+    padding: 0 var(--rv-space-3);
+    font-size: var(--rv-text-base);
+    border-radius: var(--rv-radius-sm);
+}
+
+.ravenvault-action-row .ravenvault-primary-btn,
+.ravenvault-action-row [data-variant="primary"] {
+    flex: 1 1 auto;
+}
+
+/* Variants */
+.ravenvault-settings [data-variant="primary"],
+.ravenvault-modal [data-variant="primary"],
+.ravenvault-setup-modal [data-variant="primary"],
+.ravenvault-primary-btn {
+    color: var(--rv-ink);
+    background: var(--rv-primary-bg);
+    border-color: var(--rv-primary-border);
+    box-shadow: var(--rv-elev-sm);
+    font-weight: 600;
+}
+
+.ravenvault-settings [data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-modal [data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-setup-modal [data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-primary-btn:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    background: var(--rv-primary-hover);
+    border-color: var(--rv-accent);
+}
+
+.ravenvault-settings [data-variant="secondary"],
+.ravenvault-modal [data-variant="secondary"],
+.ravenvault-setup-modal [data-variant="secondary"],
+.ravenvault-secondary-btn {
+    color: var(--rv-ink);
+    background: var(--rv-control-bg);
+    border-color: var(--rv-line);
+}
+
+.ravenvault-settings [data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-modal [data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-setup-modal [data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-secondary-btn:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    background: var(--rv-control-hover);
+}
+
+.ravenvault-settings [data-variant="ghost"],
+.ravenvault-modal [data-variant="ghost"],
+.ravenvault-setup-modal [data-variant="ghost"] {
+    color: var(--rv-muted);
+    background: transparent;
+    border-color: transparent;
+}
+
+.ravenvault-settings [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-modal [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-setup-modal [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    color: var(--rv-ink);
+    background: var(--rv-control-bg);
+}
+
+.ravenvault-settings [data-variant="destructive"],
+.ravenvault-modal [data-variant="destructive"],
+.ravenvault-setup-modal [data-variant="destructive"],
+.ravenvault-danger-btn {
+    color: var(--rv-ink);
+    background: var(--rv-tone-danger-bg);
+    border-color: var(--rv-tone-danger-border);
+}
+
+.ravenvault-settings [data-variant="destructive"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-modal [data-variant="destructive"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-setup-modal [data-variant="destructive"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-danger-btn:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    background: var(--rv-tone-danger-hover);
+}
+
+.ravenvault-settings [data-variant="ghost"][data-tone="danger"],
+.ravenvault-modal [data-variant="ghost"][data-tone="danger"],
+.ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"] {
+    color: var(--rv-tone-danger);
+    background: transparent;
+    border-color: var(--rv-tone-danger-border);
+}
+
+.ravenvault-settings [data-variant="ghost"][data-tone="danger"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-settings [data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-modal [data-variant="ghost"][data-tone="danger"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-modal [data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    color: var(--rv-tone-danger);
+    background: var(--rv-tone-danger-bg);
+    border-color: var(--rv-tone-danger-border);
+}
+
+.ravenvault-modal [data-variant="ghost"][data-tone="danger"].ravenvault-danger-ghost {
+    color: var(--rv-muted);
+    background: transparent;
+    border-color: transparent;
+}
+
+.ravenvault-modal [data-variant="ghost"][data-tone="danger"].ravenvault-danger-ghost:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-modal [data-variant="ghost"][data-tone="danger"].ravenvault-danger-ghost:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    color: var(--rv-tone-danger);
+    background: var(--rv-tone-danger-bg);
+    border-color: var(--rv-tone-danger-border);
+}
+
+/* Native <select> chevron affordance (unbordered wrapper + Font Awesome caret) */
+.ravenvault-select-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    border: none;
+    background: transparent;
+}
+
+.ravenvault-select-wrap > select.text_pole.ravenvault-select-native,
+.ravenvault-select-wrap > select.ravenvault-select-native {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: calc(var(--rv-space-4) + var(--rv-space-2));
+    cursor: pointer;
+}
+
+.ravenvault-select-caret {
+    position: absolute;
+    right: var(--rv-space-2);
+    pointer-events: none;
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+}
+
+.ravenvault-select-wrap:has(select:disabled) .ravenvault-select-caret {
+    color: var(--rv-disabled-ink);
+}
+
+/* Quiet placeholder tone across RavenVault surfaces so empty inputs never read like typed text */
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) :is(input, textarea)::placeholder {
+    color: color-mix(in srgb, var(--rv-ink) 45%, var(--rv-base));
+    opacity: 1;
+}
+
+/* Recessed dashed disabled treatment (no grayscale hack) */
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal)
+    :is(
+        button:disabled,
+        input:disabled,
+        select:disabled,
+        textarea:disabled,
+        .menu_button:disabled,
+        .menu_button[aria-disabled="true"],
+        .menu_button.is-disabled,
+        .ravenvault-btn-disabled,
+        .ravenvault-compile-btn.is-disabled,
+        .rv-field:has(:disabled) .rv-field-control:not(.ravenvault-select-wrap)
+    ) {
+    background: var(--rv-disabled-bg);
+    color: var(--rv-disabled-ink);
+    border: 1px dashed var(--rv-disabled-border);
+    cursor: not-allowed;
+    opacity: 1;
+    filter: none;
+    pointer-events: auto;
+}
+
+.rv-field.is-disabled .ravenvault-field-label {
+    color: var(--rv-disabled-ink);
+}
+
+/* ==========================================================================
+   Two-Box Depth Ceiling: Grouping Planes, Flattened Subsections & Wells
+   ========================================================================== */
+
+.ravenvault-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-3);
+    border: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-md);
+    background: var(--rv-bg-plane);
+    box-shadow: var(--rv-elev-card);
+    color: var(--rv-ink);
+    min-width: 0;
+}
+
+/* Pure-CSS Accessible Pill Toggle Switch for Hero Power Controls (role="switch")
+   Explicitly suppresses SillyTavern's global input[type="checkbox"]::before tick,
+   resting outline, transform offset, brightness filter, and grid layout. */
+:is(.ravenvault-settings, .ravenvault-modal) .checkbox_label:has(> input.rv-switch),
+.ravenvault-master-toggle,
+.ravenvault-peer-toggle,
+.ravenvault-modal-enable {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--rv-control-xs);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"] {
+    appearance: none;
+    -webkit-appearance: none;
+    display: inline-block;
+    box-sizing: border-box;
+    position: relative;
+    width: 34px;
+    height: 20px;
+    flex: 0 0 auto;
+    margin: 0;
+    border-radius: var(--rv-radius-pill);
+    border: 1px solid var(--rv-line);
+    background: var(--rv-bg-well);
+    cursor: pointer;
+    filter: none;
+    transform: none;
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--rv-shadow) 30%, transparent);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:not(:focus-visible) {
+    outline: none;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::before,
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::before {
+    content: none;
+    display: none;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-muted);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--rv-shadow) 45%, transparent);
+    transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked {
+    background: var(--rv-primary-bg);
+    border-color: var(--rv-primary-border);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::after {
+    transform: translateX(14px);
+    background: var(--rv-ink);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled {
+    background: var(--rv-disabled-bg);
+    border: 1px dashed var(--rv-disabled-border);
+    cursor: not-allowed;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled::after {
+    background: var(--rv-disabled-ink);
+}
+
+.ravenvault-status-card {
+    gap: var(--rv-space-1);
+}
+
+.ravenvault-status-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-status-header > .ravenvault-master-toggle {
+    width: auto;
+    flex: 0 1 auto;
+    margin: 0;
+}
+
+.ravenvault-peer-card-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-peer-card-header .checkbox_label input[type="checkbox"] {
+    margin: 0;
+}
+
+.ravenvault-peer-toggle {
+    font-size: var(--rv-text-sm);
+    font-weight: 600;
+}
+
+.ravenvault-episodic-card-actions,
+.ravenvault-vault-active-body,
+.ravenvault-vault-empty-prompt {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-episodic-card-actions .ravenvault-action-row,
+.ravenvault-vault-empty-prompt .ravenvault-action-row {
+    align-items: stretch;
+}
+
+/* Pre-flight Mid-Chat Episodic Status & Opt-In Manual Backfill (UAT-010) */
+.ravenvault-episodic-preflight {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border: none;
+    border-left: 2px solid var(--rv-tone-accent-border);
+    border-radius: var(--rv-radius-xs);
+    background: var(--rv-bg-well);
+    min-width: 0;
+}
+
+.ravenvault-episodic-preflight-hint {
+    font-size: var(--rv-text-xs);
+    line-height: 1.4;
+    color: var(--rv-ink);
+    opacity: 1;
+    font-variant-numeric: tabular-nums;
+    flex: 1 1 160px;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.ravenvault-episodic-preflight-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-episodic-preflight-actions .menu_button {
+    white-space: normal;
+}
+
+#ravenvault_connected_view[data-drawer-mode="episodic-only"] #ravenvault_episodic_card {
+    border-color: var(--rv-accent-border);
+}
+
+.ravenvault-onboarding-hero {
+    border-color: var(--rv-accent-border);
+    background: var(--rv-bg-plane);
+    padding: var(--rv-space-3);
+    gap: var(--rv-space-3);
+}
+
+.ravenvault-onboarding-header {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-onboarding-hero .menu_button {
+    white-space: normal;
+}
+
+.ravenvault-onboarding-secondary-btn {
+    width: 100%;
+}
+
+.ravenvault-external-path-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border: none;
+    border-left: 2px solid var(--rv-tone-accent-border);
+    border-radius: 0 var(--rv-radius-xs) var(--rv-radius-xs) 0;
+    background: var(--rv-bg-well);
+    min-width: 0;
+}
+
+.ravenvault-external-path-text {
+    flex: 1 1 160px;
+    min-width: 0;
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    color: var(--rv-ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ravenvault-label-with-badge {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1) var(--rv-space-2);
+}
+
+.ravenvault-label-with-badge > label,
+.ravenvault-label-with-tip > label {
+    margin: 0;
+    cursor: pointer;
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.ravenvault-label-with-tip {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-toggle-row {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-toggle-row > .checkbox_label {
+    width: auto;
+    flex: 0 1 auto;
+    margin: 0;
+    min-width: 0;
+}
+
+/* ST-Native Info Icon & SmartTheme Top-Layer Tooltip */
+.ravenvault-info-tip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-width: var(--rv-control-xs);
+    min-height: var(--rv-control-xs);
+    margin: 0;
+    padding: var(--rv-space-1);
+    border: none;
+    border-radius: var(--rv-radius-pill);
+    background: transparent;
+    color: var(--rv-muted);
+    font-size: var(--rv-text-sm);
+    line-height: 1;
+    cursor: help;
+    opacity: 0.72;
+}
+
+.ravenvault-info-tip:hover,
+.ravenvault-info-tip:focus-visible,
+.ravenvault-info-tip[aria-expanded="true"] {
+    color: var(--rv-ink);
+    background: var(--rv-control-bg);
+    opacity: 1;
+}
+
+.ravenvault-tooltip {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 99999;
+    max-width: min(272px, calc(100dvw - 16px));
+    padding: var(--rv-space-2) var(--rv-space-3);
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-plane);
+    color: var(--rv-ink);
+    font-size: var(--rv-text-xs);
+    font-weight: 400;
+    line-height: 1.45;
+    text-align: left;
+    white-space: normal;
+    overflow-wrap: break-word;
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--rv-shadow) 42%, transparent);
+    pointer-events: auto;
+}
+
+.rv-section-header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-card-title {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    font-size: var(--rv-text-md);
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--rv-ink);
+    min-width: 0;
+}
+
+.ravenvault-card-title > i {
+    color: var(--rv-muted);
+    font-size: var(--rv-text-sm);
+    flex: 0 0 auto;
+}
+
+.ravenvault-master-toggle {
+    font-size: var(--rv-text-base);
+    font-weight: 600;
+}
+
+.ravenvault-hint {
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    color: var(--rv-muted);
+}
+
+.ravenvault-hint code {
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    padding: 0 var(--rv-space-1);
+    border-radius: var(--rv-radius-xs);
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+}
+
+.ravenvault-target-indicator {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    line-height: 1.3;
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border-radius: var(--rv-radius-pill);
+    border: 1px solid var(--rv-line-subtle);
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+    max-width: 100%;
+    word-break: break-word;
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-target-dot {
+    font-size: calc(var(--mainFontSize, 15px) * 0.48);
+    flex: 0 0 auto;
+}
+
+.ravenvault-target-indicator[data-tone="neutral"] .ravenvault-target-dot {
+    display: none;
+}
+
+.ravenvault-target-indicator[data-tone="ready"] .ravenvault-target-dot {
+    color: var(--rv-tone-ready);
+}
+
+.ravenvault-target-indicator[data-tone="accent"] .ravenvault-target-dot {
+    color: var(--rv-tone-accent);
+}
+
+.ravenvault-target-indicator[data-tone="warn"] .ravenvault-target-dot {
+    color: var(--rv-tone-warn);
+}
+
+.ravenvault-target-indicator[data-tone="danger"] .ravenvault-target-dot {
+    color: var(--rv-tone-danger);
+}
+
+.ravenvault-target-indicator[data-tone="neutral"] {
+    border-color: var(--rv-line-subtle);
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+}
+
+.ravenvault-target-indicator[data-tone="ready"] {
+    border-color: var(--rv-tone-ready-border);
+    background: var(--rv-tone-ready-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-target-indicator[data-tone="accent"] {
+    border-color: var(--rv-tone-accent-border);
+    background: var(--rv-tone-accent-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-target-indicator[data-tone="warn"] {
+    border-color: var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-target-indicator[data-tone="danger"] {
+    border-color: var(--rv-tone-danger-border);
+    background: var(--rv-tone-danger-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-settings .ravenvault-secondary-btn {
+    border-color: var(--rv-line-subtle);
+}
+
+.ravenvault-settings .ravenvault-count-badge[data-tone="neutral"] {
+    border-color: var(--rv-line-subtle);
+    background: var(--rv-bg-well);
+    color: var(--rv-muted);
+    font-weight: 500;
+}
+
+#ravenvault_overrides_badge[data-tone="neutral"] {
+    border-color: transparent;
+    background: transparent;
+    color: var(--rv-muted);
+    font-weight: 500;
+    padding-inline: var(--rv-space-1);
+}
+
+.ravenvault-field-row,
+.rv-field {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-field-label {
+    flex: 1 1 38%;
+    min-width: 110px;
+    margin: 0;
+    font-size: var(--rv-text-sm);
+    color: var(--rv-ink);
+}
+
+.ravenvault-field-label code {
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    padding: 0 var(--rv-space-1);
+    border-radius: var(--rv-radius-xs);
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+}
+
+.ravenvault-field-control,
+.rv-field-control {
+    flex: 2 1 60%;
+    min-width: 0;
+}
+
+.ravenvault-inline-pair {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-depth-role-pair {
+    gap: var(--rv-space-1);
+}
+
+.ravenvault-settings input.text_pole.ravenvault-depth-input {
+    flex: 0 0 calc(var(--mainFontSize, 15px) * 3.8);
+    width: calc(var(--mainFontSize, 15px) * 3.8);
+    min-width: 0;
+}
+
+.ravenvault-role-select-wrap {
+    flex: 1 1 160px;
+    min-width: 0;
+}
+
+.ravenvault-role-select-wrap > select.text_pole.ravenvault-select-native {
+    padding-right: calc(var(--rv-space-4) + var(--rv-space-1));
+}
+
+.ravenvault-role-select-wrap > .ravenvault-select-caret {
+    right: var(--rv-space-1);
+}
+
+.ravenvault-template-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-template-header {
+    width: 100%;
+}
+
+.ravenvault-template-header > .ravenvault-field-label {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.ravenvault-template-presets {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-action-row {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+/* Disclosures (Unified Font Awesome Caret System) */
+.ravenvault-details {
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-md);
+    background: var(--rv-bg-plane);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-details-summary {
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    font-weight: 600;
+    font-size: var(--rv-text-md);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    user-select: none;
+    list-style: none;
+    border-radius: var(--rv-radius-sm);
+    color: var(--rv-ink);
+    min-width: 0;
+}
+
+.ravenvault-details-summary::-webkit-details-marker {
+    display: none;
+}
+
+.ravenvault-details-summary:hover {
+    background: var(--rv-control-bg);
+}
+
+.ravenvault-details-caret {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    flex: 0 0 auto;
+    transition: transform 0.15s ease;
+}
+
+.ravenvault-details[open] > .ravenvault-details-summary .ravenvault-details-caret {
+    transform: rotate(90deg);
+}
+
+.ravenvault-details[open] > .ravenvault-details-summary {
+    border-bottom: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-sm) var(--rv-radius-sm) 0 0;
+}
+
+/* Sleek hairline-divided accordion list in the Extensions Drawer */
+.ravenvault-settings .ravenvault-details {
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    border-radius: 0;
+    background: transparent;
+    padding: var(--rv-space-1) 0;
+}
+
+.ravenvault-settings .ravenvault-details:last-child {
+    border-bottom: none;
+}
+
+.ravenvault-settings .ravenvault-details + .ravenvault-details {
+    margin-top: calc(var(--rv-space-1) * -1);
+}
+
+#ravenvault_connected_view > .ravenvault-details:last-child:not([open]) {
+    border-bottom: 1px solid var(--rv-line-subtle);
+}
+
+#ravenvault_connected_view:not([hidden]) + #ravenvault_diagnostics_details {
+    margin-top: calc(var(--rv-space-1) * -1);
+}
+
+.ravenvault-about-meta {
+    font-size: var(--rv-text-xs);
+    line-height: 1.4;
+    color: var(--rv-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-settings .ravenvault-details[open] {
+    background: var(--rv-bg-plane);
+    border-bottom: none;
+    border-radius: var(--rv-radius-sm);
+    padding: var(--rv-space-1) var(--rv-space-2) var(--rv-space-2);
+}
+
+.ravenvault-settings .ravenvault-details > .ravenvault-details-summary {
+    padding: var(--rv-space-1);
+    font-size: var(--rv-text-md);
+}
+
+.ravenvault-settings .ravenvault-details[open] > .ravenvault-details-summary {
+    border-radius: var(--rv-radius-xs) var(--rv-radius-xs) 0 0;
+}
+
+.ravenvault-settings .ravenvault-inline-summary {
+    color: var(--rv-ink);
+}
+
+.ravenvault-advanced-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-3);
+    padding-top: var(--rv-space-2);
+    padding-bottom: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-inline-details {
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    background: transparent;
+    padding: var(--rv-space-2) 0 0;
+    border-radius: 0;
+    min-width: 0;
+}
+
+.ravenvault-inline-summary {
+    cursor: pointer;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    font-size: var(--rv-text-sm);
+    font-weight: 600;
+    color: var(--rv-muted);
+    padding: var(--rv-space-1) 0;
+    user-select: none;
+    list-style: none;
+    min-width: 0;
+}
+
+.ravenvault-inline-summary::-webkit-details-marker {
+    display: none;
+}
+
+.ravenvault-inline-summary:hover {
+    color: var(--rv-ink);
+}
+
+.ravenvault-inline-caret {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    flex: 0 0 auto;
+    transition: transform 0.15s ease;
+}
+
+.ravenvault-inline-details[open] > .ravenvault-inline-summary .ravenvault-inline-caret {
+    transform: rotate(90deg);
+}
+
+.ravenvault-inline-details-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding-top: var(--rv-space-2);
+    min-width: 0;
+}
+
+/* Flattened subsections (de-boxed: hairline divider + gap, no card borders) */
+.ravenvault-subsection {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding-top: var(--rv-space-3);
+    border-top: 1px solid var(--rv-line-subtle);
+    min-width: 0;
+}
+
+.ravenvault-subsection:first-child {
+    padding-top: 0;
+    border-top: none;
+}
+
+.ravenvault-btn-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-btn-grid .menu_button {
+    width: 100%;
+    white-space: normal;
+}
+
+.ravenvault-grid-span2 {
+    grid-column: span 2;
+}
+
+/* Status Lines & Semantic Tones */
+.ravenvault-status,
+.ravenvault-modal-status {
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    color: var(--rv-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+:is(.ravenvault-status, .ravenvault-modal-status)[data-tone="neutral"] {
+    color: var(--rv-muted);
+}
+
+:is(.ravenvault-status, .ravenvault-modal-status)[data-tone="accent"] {
+    color: var(--rv-tone-accent);
+    font-weight: 600;
+}
+
+:is(.ravenvault-status, .ravenvault-modal-status):is([data-tone="ready"], .is-success) {
+    color: var(--rv-tone-ready);
+    font-weight: 600;
+}
+
+:is(.ravenvault-status, .ravenvault-modal-status):is([data-tone="warn"], .is-warning) {
+    color: var(--rv-tone-warn);
+    font-weight: 600;
+}
+
+:is(.ravenvault-status, .ravenvault-modal-status):is([data-tone="danger"], .is-error) {
+    color: var(--rv-tone-danger);
+    font-weight: 600;
+}
+
+/* Unified Live Telemetry / Event / Activity Status Strip (Two-Box safe: left semantic border only) */
+.ravenvault-status-strip {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border: none;
+    border-left: 2px solid var(--rv-line);
+    border-radius: 0 var(--rv-radius-xs) var(--rv-radius-xs) 0;
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.ravenvault-status-strip[data-tone="neutral"] {
+    border-left-color: var(--rv-line);
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+    font-weight: 500;
+}
+
+.ravenvault-status-strip[data-tone="accent"] {
+    border-left-color: var(--rv-tone-accent-border);
+    background: var(--rv-tone-accent-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-status-strip:is([data-tone="ready"], .is-success) {
+    border-left-color: var(--rv-tone-ready-border);
+    background: var(--rv-tone-ready-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-status-strip:is([data-tone="warn"], .is-warning) {
+    border-left-color: var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-status-strip:is([data-tone="danger"], .is-error) {
+    border-left-color: var(--rv-tone-danger-border);
+    background: var(--rv-tone-danger-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-status-strip[data-busy="true"] {
+    align-items: center;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-3);
+    font-weight: 600;
+}
+
+.ravenvault-status-icon {
+    flex: 0 0 auto;
+    margin-top: var(--rv-space-2xs);
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+}
+
+.ravenvault-status-strip[data-busy="true"] .ravenvault-status-icon {
+    margin-top: 0;
+    font-size: var(--rv-text-sm);
+}
+
+.ravenvault-status-strip[data-tone="accent"] .ravenvault-status-icon {
+    color: var(--rv-tone-accent);
+}
+
+.ravenvault-status-strip:is([data-tone="ready"], .is-success) .ravenvault-status-icon {
+    color: var(--rv-tone-ready);
+}
+
+.ravenvault-status-strip:is([data-tone="warn"], .is-warning) .ravenvault-status-icon {
+    color: var(--rv-tone-warn);
+}
+
+.ravenvault-status-strip:is([data-tone="danger"], .is-error) .ravenvault-status-icon {
+    color: var(--rv-tone-danger);
+}
+
+.ravenvault-status-strip > span,
+.ravenvault-status-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.ravenvault-pinned-notice {
+    display: block;
+    border: none;
+    border-left: 2px solid var(--rv-accent-border);
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+    border-radius: var(--rv-radius-xs);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    word-break: break-word;
+}
+
+.ravenvault-pinned-notice[data-tone="accent"] {
+    border-left-color: var(--rv-tone-accent-border);
+    background: var(--rv-tone-accent-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-settings .ravenvault-pinned-notice[data-tone="accent"] {
+    border: none;
+    background: transparent;
+    padding: 0;
+    color: var(--rv-muted);
+    font-size: var(--rv-text-xs);
+    font-weight: 500;
+}
+
+.ravenvault-pinned-notice:is([data-tone="warn"], .is-warning) {
+    border-left-color: var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+    color: var(--rv-tone-warn);
+    font-weight: 600;
+}
+
+.ravenvault-pinned-notice:is([data-tone="danger"], .is-error) {
+    border-left-color: var(--rv-tone-danger-border);
+    background: var(--rv-tone-danger-bg);
+    color: var(--rv-tone-danger);
+    font-weight: 600;
+}
+
+.ravenvault-modal-activity-bar {
+    margin: var(--rv-space-2) var(--rv-space-3) 0;
+}
+
+/* Conditional Subpanels & KV Warning (recessed well + left accent bar only) */
+.ravenvault-kv-warning {
+    display: block;
+    color: var(--rv-tone-warn);
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    padding: var(--rv-space-2) var(--rv-space-3);
+    border: none;
+    border-left: 2px solid var(--rv-accent);
+    border-radius: 0 var(--rv-radius-xs) var(--rv-radius-xs) 0;
+    background: var(--rv-bg-well);
+}
+
+.ravenvault-subpanel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-2) var(--rv-space-3);
+    border: none;
+    border-left: 2px solid var(--rv-accent);
+    border-radius: 0 var(--rv-radius-sm) var(--rv-radius-sm) 0;
+    background: var(--rv-bg-well);
+    min-width: 0;
+}
+
+.ravenvault-preview-well {
+    border: none;
+    padding: 0;
+    background: transparent;
+    min-width: 0;
+}
+
+.ravenvault-template,
+.ravenvault-preview {
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+    resize: vertical;
+    width: 100%;
+    box-sizing: border-box;
+    min-width: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-preview[readonly] {
+    padding: var(--rv-space-2);
+    background: var(--rv-bg-well);
+    border: 1px solid var(--rv-line-subtle);
+    color: var(--rv-ink);
+    cursor: default;
+}
+
+/* ==========================================================================
+   Vault Manager Modal (Primary Workspace — App-Shell Architecture)
+   ========================================================================== */
+
+.popup:has(.ravenvault-modal) {
+    width: min(1120px, 94dvw);
+}
+
+.popup:has(.ravenvault-modal) .popup-body,
+.popup:has(.ravenvault-modal) .popup-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+}
+
+.ravenvault-modal {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    gap: 0;
+    text-align: left;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+    container-type: inline-size;
+    border-radius: var(--rv-radius-md);
+    overflow: visible;
+}
+
+.ravenvault-modal-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-shell-header {
+    justify-content: flex-start;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-2) var(--rv-space-3);
+    background: var(--rv-bg-plane);
+    border-bottom: 1px solid var(--rv-line-subtle);
+    box-shadow: inset 0 1px 0 var(--rv-specular);
+    border-radius: var(--rv-radius-md) var(--rv-radius-md) 0 0;
+}
+
+.ravenvault-workspace-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-2xs);
+    border: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-bg-well);
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--rv-shadow) 24%, transparent);
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+}
+
+.ravenvault-modal .ravenvault-workspace-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-height: var(--rv-control-xs);
+    padding: var(--rv-space-2xs) var(--rv-space-3);
+    border: 1px solid transparent;
+    border-radius: var(--rv-radius-pill);
+    background: transparent;
+    color: var(--rv-muted);
+    font-size: var(--rv-text-sm);
+    font-weight: 500;
+    line-height: 1.3;
+    white-space: nowrap;
+}
+
+.ravenvault-modal .ravenvault-workspace-tab:hover:not(:disabled) {
+    color: var(--rv-ink);
+    background: var(--rv-control-bg);
+}
+
+.ravenvault-modal .ravenvault-workspace-tab[aria-selected="true"] {
+    background: var(--rv-bg-plane);
+    border-color: var(--rv-accent-border);
+    box-shadow: var(--rv-elev-sm);
+    color: var(--rv-ink);
+    font-weight: 600;
+}
+
+.ravenvault-tab-count {
+    font-variant-numeric: tabular-nums;
+    font-size: var(--rv-text-xs);
+    padding: 0 var(--rv-space-1);
+}
+
+.ravenvault-workspace-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    border: none;
+    background: transparent;
+    box-sizing: border-box;
+}
+
+.ravenvault-modal-topbar {
+    flex: 1 1 320px;
+    justify-content: space-between;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}
+
+.ravenvault-modal-topbar-primary {
+    display: flex;
+    flex: 1 1 200px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-vault-select-wrap {
+    flex: 1 1 150px;
+    max-width: 280px;
+}
+
+.ravenvault-modal-topbar-manage {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--rv-space-2);
+    padding-left: var(--rv-space-3);
+    border-left: 1px solid var(--rv-line-subtle);
+    min-width: 0;
+}
+
+.ravenvault-vault-actions-btn {
+    gap: var(--rv-space-1);
+}
+
+.ravenvault-menu-caret {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    transition: transform 0.15s ease;
+}
+
+.ravenvault-vault-actions-btn[aria-expanded="true"] .ravenvault-menu-caret {
+    transform: rotate(180deg);
+}
+
+/* SmartTheme Top-Layer Vault Actions Popover Menu (Two-Box safe: mounted directly inside .ravenvault-modal) */
+.ravenvault-menu-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    z-index: 99990;
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2xs);
+    width: max-content;
+    min-width: min(232px, calc(100dvw - 16px));
+    max-width: min(304px, calc(100dvw - 16px));
+    max-height: min(70dvh, 440px);
+    overflow-y: auto;
+    padding: var(--rv-space-1);
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-md);
+    background: var(--rv-bg-popover);
+    color: var(--rv-ink);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--rv-shadow) 42%, transparent);
+    box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-menu-popover .ravenvault-menu-item {
+    display: flex;
+    align-items: flex-start;
+    justify-content: flex-start;
+    gap: var(--rv-space-2);
+    width: 100%;
+    min-height: var(--rv-control-xs);
+    margin: 0;
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border: 1px solid transparent;
+    border-radius: var(--rv-radius-sm);
+    background: transparent;
+    color: var(--rv-ink);
+    font: inherit;
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    text-align: left;
+    white-space: normal;
+    cursor: pointer;
+    box-sizing: border-box;
+}
+
+.ravenvault-menu-popover .ravenvault-menu-item:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-menu-popover .ravenvault-menu-item:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    background: var(--rv-control-bg);
+    border-color: var(--rv-line-subtle);
+}
+
+.ravenvault-menu-popover .ravenvault-menu-item[data-variant="ghost"][data-tone="danger"] {
+    color: var(--rv-tone-danger);
+    background: transparent;
+    border-color: transparent;
+}
+
+.ravenvault-menu-popover .ravenvault-menu-item[data-variant="ghost"][data-tone="danger"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-menu-popover .ravenvault-menu-item[data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    color: var(--rv-tone-danger);
+    background: var(--rv-tone-danger-bg);
+    border-color: var(--rv-tone-danger-border);
+}
+
+.ravenvault-menu-item-icon {
+    flex: 0 0 auto;
+    width: 16px;
+    margin-top: var(--rv-space-2xs);
+    text-align: center;
+    font-size: var(--rv-text-xs);
+    line-height: 1.35;
+    color: var(--rv-muted);
+}
+
+.ravenvault-menu-item[data-tone="danger"] .ravenvault-menu-item-icon {
+    color: var(--rv-tone-danger);
+}
+
+.ravenvault-menu-item:is(:disabled, [aria-disabled="true"], .is-disabled) .ravenvault-menu-item-icon,
+.ravenvault-menu-item:is(:disabled, [aria-disabled="true"], .is-disabled) .ravenvault-menu-item-desc {
+    color: var(--rv-disabled-ink);
+}
+
+.ravenvault-menu-item-text {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2xs);
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ravenvault-menu-item-label {
+    font-weight: 600;
+    color: inherit;
+    word-break: break-word;
+}
+
+.ravenvault-menu-item-desc {
+    font-size: var(--rv-text-xs);
+    font-weight: 400;
+    color: var(--rv-muted);
+    line-height: 1.3;
+    word-break: break-word;
+}
+
+.ravenvault-menu-divider {
+    height: 1px;
+    margin: var(--rv-space-1) var(--rv-space-2);
+    background: var(--rv-line-subtle);
+    border: none;
+    flex: 0 0 auto;
+}
+
+.ravenvault-modal-enable {
+    padding-right: var(--rv-space-2);
+    border-right: 1px solid var(--rv-line-subtle);
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+/* Quiet Bottom Status Footer (Context, Pinned Gauge & Last Retrieval) */
+.ravenvault-context-banner {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-3);
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    border-radius: 0 0 var(--rv-radius-md) var(--rv-radius-md);
+    background: var(--rv-bg-well);
+    min-width: 0;
+}
+
+.ravenvault-banner-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1) var(--rv-space-3);
+    min-width: 0;
+}
+
+.ravenvault-banner-item {
+    color: var(--rv-muted);
+    font-size: var(--rv-text-xs);
+}
+
+#ravenvault_modal_retrieval_summary {
+    font-variant-numeric: tabular-nums;
+    color: var(--rv-muted);
+}
+
+.ravenvault-target-banner {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+    font-size: var(--rv-text-xs);
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border-radius: var(--rv-radius-pill);
+    border: 1px solid var(--rv-line-subtle);
+    background: var(--rv-control-bg);
+    color: var(--rv-ink);
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-modal-pinned-inline {
+    font-size: var(--rv-text-xs);
+    line-height: 1.35;
+}
+
+.ravenvault-modal-pinned-inline[data-tone="accent"] {
+    border: none;
+    background: transparent;
+    padding: 0;
+    color: var(--rv-muted);
+    font-weight: 500;
+}
+
+.ravenvault-modal-pinned-inline:is([data-tone="warn"], .is-warning, [data-tone="danger"], .is-error) {
+    flex: 1 1 100%;
+    margin-top: var(--rv-space-1);
+}
+
+.ravenvault-banner-retrieval {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.ravenvault-indexing-status {
+    border: none;
+    background: transparent;
+    color: var(--rv-tone-accent);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    word-break: break-word;
+}
+
+/* Peer 1-Click Utility Strips (Dark-Closed -> Light-Open matching Extensions Drawer) */
+/* Compact De-Stacked World Lore Utility Strip (single bar when closed; expands full width when open) */
+.ravenvault-modal-tools-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 0;
+    padding: 0;
+    background: var(--rv-bg-well);
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.ravenvault-modal-ingest,
+.ravenvault-modal-compiler {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    border-radius: 0;
+    background: var(--rv-bg-well);
+    padding: var(--rv-space-1) var(--rv-space-3);
+}
+
+.ravenvault-modal-tools-row > .ravenvault-modal-ingest,
+.ravenvault-modal-tools-row > .ravenvault-modal-compiler {
+    flex: 0 1 auto;
+    border-bottom: none;
+    background: transparent;
+    padding: var(--rv-space-1) var(--rv-space-3);
+}
+
+.ravenvault-modal-ingest[open],
+.ravenvault-modal-compiler[open] {
+    background: var(--rv-bg-plane);
+    padding-bottom: var(--rv-space-2);
+}
+
+.ravenvault-modal-tools-row > .ravenvault-modal-ingest[open],
+.ravenvault-modal-tools-row > .ravenvault-modal-compiler[open] {
+    flex: 1 0 100%;
+    padding: var(--rv-space-1) var(--rv-space-3) var(--rv-space-2);
+    background: var(--rv-bg-plane);
+}
+
+.ravenvault-modal-tools-row > .ravenvault-modal-ingest[open] {
+    border-bottom: 1px solid var(--rv-line-subtle);
+}
+
+.ravenvault-modal-tools-row > .ravenvault-modal-ingest:not([open]) + .ravenvault-modal-compiler[open] {
+    border-top: 1px solid var(--rv-line-subtle);
+}
+
+.ravenvault-modal-ingest > .ravenvault-details-summary,
+.ravenvault-modal-compiler > .ravenvault-details-summary {
+    display: inline-flex;
+    flex-wrap: wrap;
+    width: fit-content;
+    max-width: 100%;
+    padding: var(--rv-space-1) var(--rv-space-2) var(--rv-space-1) var(--rv-space-1);
+    font-size: var(--rv-text-sm);
+    color: var(--rv-ink);
+}
+
+.ravenvault-modal-ingest[open] > .ravenvault-details-summary,
+.ravenvault-modal-compiler[open] > .ravenvault-details-summary {
+    border-bottom: none;
+    border-radius: var(--rv-radius-sm);
+    padding-bottom: var(--rv-space-1);
+}
+
+.ravenvault-disclosure-tag {
+    font-size: var(--rv-text-xs);
+    font-weight: 500;
+    color: var(--rv-muted);
+    margin-left: var(--rv-space-1);
+}
+
+.ravenvault-modal-ingest-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding-top: var(--rv-space-2);
+    padding-bottom: 0;
+    min-width: 0;
+}
+
+.ravenvault-import-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-2) var(--rv-space-3);
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-md);
+    background: var(--rv-bg-plane);
+    min-width: 0;
+}
+
+.ravenvault-modal-ingest .ravenvault-import-bar {
+    border: none;
+    background: transparent;
+    padding: 0;
+    border-radius: 0;
+}
+
+.ravenvault-import-label {
+    font-size: var(--rv-text-sm);
+    font-weight: 600;
+    color: var(--rv-ink);
+}
+
+.ravenvault-modal-compiler > .ravenvault-inline-summary {
+    color: var(--rv-ink);
+}
+
+.ravenvault-modal-compiler-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding-top: var(--rv-space-2);
+    padding-bottom: var(--rv-space-1);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-modal-compiler-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-modal-compiler-row .ravenvault-field-label {
+    flex: 0 0 156px;
+    min-width: 132px;
+    font-size: var(--rv-text-sm);
+    font-weight: 600;
+    color: var(--rv-ink);
+    white-space: nowrap;
+}
+
+.ravenvault-modal-compiler-row .ravenvault-field-control,
+.ravenvault-modal-compiler-row .rv-field-control {
+    flex: 0 1 320px;
+    min-width: 180px;
+    max-width: 100%;
+}
+
+.ravenvault-modal-compiler-row .text_pole {
+    min-width: 0;
+    max-width: 100%;
+}
+
+/* Chat Memory Full-Height Workspace (Dual-Workspace Peer Panel) */
+.ravenvault-memory-topbar {
+    justify-content: space-between;
+    padding: var(--rv-space-2) var(--rv-space-3);
+    background: var(--rv-bg-plane);
+    border-bottom: 1px solid var(--rv-line-subtle);
+}
+
+.ravenvault-memory-topbar-actions {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-memory-mode-wrap {
+    flex: 0 1 240px;
+    min-width: 160px;
+    max-width: 100%;
+}
+
+.ravenvault-memory-aux {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-1) var(--rv-space-3);
+    background: var(--rv-bg-shell);
+    border-bottom: 1px solid var(--rv-line-subtle);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.ravenvault-episodic-stats {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-episodic-stats .rv-badge {
+    white-space: normal;
+    word-break: break-word;
+    max-width: 100%;
+}
+
+.ravenvault-episodic-refresh-btn {
+    margin-left: 0;
+}
+
+.ravenvault-memory-filter-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-memory-status-filter-wrap {
+    flex: 1 1 160px;
+    min-width: 0;
+}
+
+.ravenvault-episodic-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--rv-space-1) 0;
+    border: none;
+    background: transparent;
+    min-width: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-episodic-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-1);
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-sm);
+    background: transparent;
+    min-width: 0;
+}
+
+.ravenvault-episodic-row:hover {
+    background: var(--rv-control-bg);
+}
+
+.ravenvault-episodic-row.is-active {
+    background: var(--rv-selected);
+}
+
+.ravenvault-episodic-row:last-child {
+    border-bottom: none;
+}
+
+.ravenvault-episodic-select {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--rv-space-1);
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--rv-control-xs);
+    margin: 0;
+    padding: var(--rv-space-2xs) var(--rv-space-1);
+    border: none;
+    border-radius: var(--rv-radius-xs);
+    background: transparent;
+    color: var(--rv-ink);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+}
+
+.ravenvault-episodic-row-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-episodic-row-meta .ravenvault-note-badge:not(.ravenvault-episodic-epistemic-badge) {
+    white-space: normal;
+    word-break: break-word;
+    max-width: 100%;
+}
+
+.ravenvault-episodic-time {
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-episodic-epistemic-badge {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.ravenvault-episodic-supersede-btn {
+    flex: 0 0 auto;
+    align-self: flex-start;
+}
+
+.ravenvault-episodic-fact {
+    font-size: var(--rv-text-sm);
+    line-height: 1.4;
+    color: var(--rv-ink);
+    word-break: break-word;
+    min-width: 0;
+    width: 100%;
+}
+
+.ravenvault-episodic-causal {
+    display: flex;
+    align-items: baseline;
+    gap: var(--rv-space-1);
+    border: none;
+    background: transparent;
+    font-size: var(--rv-text-xs);
+    line-height: 1.35;
+    color: var(--rv-muted);
+    word-break: break-word;
+    min-width: 0;
+}
+
+.ravenvault-episodic-cap-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-2) var(--rv-space-1);
+    border-top: 1px solid var(--rv-line-subtle);
+}
+
+/* Right Pane: Guided 4-Part Memory Editor */
+.ravenvault-memory-workbench-pane {
+    position: relative;
+}
+
+.ravenvault-memory-editor-status-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-memory-editor-form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-3);
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--rv-space-2) 0;
+    border: none;
+    background: transparent;
+    min-width: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-memory-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    border: none;
+    background: transparent;
+    min-width: 0;
+}
+
+.ravenvault-memory-fact-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-memory-fact-input {
+    width: 100%;
+    min-height: var(--rv-control-md);
+    resize: vertical;
+    padding: var(--rv-space-2);
+    font-size: var(--rv-text-sm);
+    line-height: 1.45;
+    background: var(--rv-control-bg);
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-sm);
+    color: var(--rv-ink);
+    box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-memory-field-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--rv-space-2);
+}
+
+.ravenvault-memory-known-by-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-memory-provenance {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-memory-provenance-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--rv-space-1);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-memory-provenance-list .ravenvault-note-badge {
+    white-space: normal;
+    word-break: break-word;
+    max-width: 100%;
+}
+
+.ravenvault-memory-subject-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-memory-subject-wrap > input.text_pole {
+    flex: 1 1 140px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-memory-pin-row {
+    padding-top: var(--rv-space-1);
+}
+
+.ravenvault-episodic-causal-icon {
+    flex: 0 0 auto;
+    font-size: var(--rv-text-xs);
+    color: var(--rv-tone-accent);
+}
+
+.ravenvault-episodic-cap-note {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    padding: var(--rv-space-1) 0;
+    border: none;
+    background: transparent;
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-episodic-empty {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    padding: var(--rv-space-1) 0;
+}
+
+/* Inline Confirmation & Unsaved Guard Strip */
+.ravenvault-confirm-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-2);
+    margin: var(--rv-space-2) var(--rv-space-3) 0;
+    padding: var(--rv-space-2) var(--rv-space-3);
+    border-radius: var(--rv-radius-md);
+    border: 1px solid var(--rv-tone-danger-border);
+    background: var(--rv-tone-danger-bg);
+    min-width: 0;
+}
+
+.ravenvault-confirm-bar[data-tone="warn"] {
+    border-color: var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+}
+
+.ravenvault-confirm-bar[data-tone="accent"] {
+    border-color: var(--rv-tone-accent-border);
+    background: var(--rv-tone-accent-bg);
+}
+
+.ravenvault-confirm-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    flex: 1 1 240px;
+    min-width: 0;
+    border: none;
+    background: transparent;
+}
+
+.ravenvault-confirm-body > .ravenvault-confirm-message {
+    flex: 0 1 auto;
+}
+
+.ravenvault-confirm-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+    border: none;
+    background: transparent;
+}
+
+.ravenvault-confirm-input {
+    flex: 1 1 200px;
+    min-width: 140px;
+    max-width: 320px;
+}
+
+.ravenvault-confirm-select-wrap {
+    flex: 1 1 200px;
+    min-width: 150px;
+    max-width: 320px;
+}
+
+.ravenvault-confirm-checkbox-label {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: var(--rv-space-1);
+    width: auto;
+    margin: 0;
+    font-size: var(--rv-text-sm);
+    line-height: 1.35;
+    color: var(--rv-ink);
+    cursor: pointer;
+    min-width: 0;
+}
+
+.ravenvault-confirm-checkbox-label input[type="checkbox"] {
+    margin-top: var(--rv-space-2xs);
+    flex: 0 0 auto;
+}
+
+.ravenvault-confirm-hint {
+    flex: 1 1 100%;
+    font-size: var(--rv-text-xs);
+    line-height: 1.35;
+    color: var(--rv-muted);
+    min-width: 0;
+    word-break: break-word;
+}
+
+.ravenvault-confirm-hint[data-tone="danger"] {
+    color: var(--rv-tone-danger);
+    font-weight: 600;
+}
+
+.ravenvault-confirm-hint[data-tone="warn"] {
+    color: var(--rv-tone-warn);
+    font-weight: 600;
+}
+
+/* Inline Confirm Strip inside cards/disclosures (Two-Box safe: left accent bar only) */
+.ravenvault-confirm-bar.ravenvault-inline-confirm-bar {
+    margin: 0;
+    padding: var(--rv-space-2);
+    border: none;
+    border-left: 2px solid var(--rv-tone-accent-border);
+    border-radius: var(--rv-radius-xs);
+    background: var(--rv-bg-well);
+}
+
+.ravenvault-confirm-bar.ravenvault-inline-confirm-bar[data-tone="warn"] {
+    border-left-color: var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+}
+
+.ravenvault-inline-confirm-bar .ravenvault-confirm-message {
+    font-size: var(--rv-text-sm);
+    font-weight: 500;
+    flex: 1 1 180px;
+}
+
+.ravenvault-inline-confirm-bar .ravenvault-confirm-actions {
+    gap: var(--rv-space-1);
+}
+
+.ravenvault-inline-confirm-bar .ravenvault-confirm-actions .menu_button {
+    white-space: normal;
+}
+
+.ravenvault-confirm-message {
+    font-weight: 600;
+    font-size: var(--rv-text-md);
+    color: var(--rv-ink);
+    flex: 1 1 240px;
+    min-width: 0;
+}
+
+.ravenvault-confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+/* Master-Detail Note Workspace (Obsidian-style Split Canvas) */
+.ravenvault-modal-grid {
+    display: grid;
+    grid-template-columns: minmax(276px, 0.92fr) minmax(360px, 1.58fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 0;
+    min-height: 360px;
+    min-width: 0;
+    flex: 1 1 0;
+}
+
+.ravenvault-modal-pane {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    min-width: 0;
+    min-height: 0;
+}
+
+.ravenvault-browser-pane {
+    padding: var(--rv-space-2) var(--rv-space-3);
+    border-right: 1px solid var(--rv-line-subtle);
+    background: var(--rv-bg-shell);
+    overflow: hidden;
+}
+
+.ravenvault-workbench-pane {
+    position: relative;
+    padding: var(--rv-space-2) var(--rv-space-3);
+    background: var(--rv-bg-plane);
+    overflow: hidden;
+}
+
+.ravenvault-browser-search-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-search-icon {
+    position: absolute;
+    left: var(--rv-space-2);
+    pointer-events: none;
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+}
+
+.ravenvault-modal input.text_pole.ravenvault-search-input:not([type="checkbox"]) {
+    padding-left: calc(var(--rv-space-5) + var(--rv-space-2));
+    background: var(--rv-bg-well);
+    border-color: var(--rv-line-subtle);
+    font-size: var(--rv-text-sm);
+}
+
+.ravenvault-browser-controls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-browser-select-wrap {
+    width: 100%;
+}
+
+.ravenvault-modal select.ravenvault-browser-select {
+    width: 100%;
+    min-width: 0;
+    background: transparent;
+    border-color: var(--rv-line-subtle);
+}
+
+.ravenvault-modal select.ravenvault-browser-select:hover:not(:disabled) {
+    background: var(--rv-control-bg);
+    border-color: var(--rv-line);
+}
+
+.ravenvault-browser-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-browser-count {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-modal-notes-list {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    gap: var(--rv-space-2xs);
+    overflow-y: auto;
+    padding: var(--rv-space-1);
+    border: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-well);
+    min-width: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+/* De-box outer notes well when showing the dashed empty-vault card (prevents plane-inside-well & 3-box nesting) */
+.ravenvault-modal-notes-list:has(> .ravenvault-empty-card) {
+    border: none;
+    background: transparent;
+    padding: 0;
+    max-height: none;
+    overflow: visible;
+}
+
+.ravenvault-empty-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-4);
+    border: 1px dashed var(--rv-line);
+    border-radius: var(--rv-radius-md);
+    background: var(--rv-bg-plane);
+    min-width: 0;
+}
+
+.ravenvault-empty-title {
+    font-weight: 700;
+    font-size: var(--rv-text-lg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-empty-desc {
+    margin: 0;
+    font-size: var(--rv-text-sm);
+    line-height: 1.4;
+    color: var(--rv-muted);
+}
+
+.ravenvault-empty-actions {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-filter-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-3);
+    min-width: 0;
+}
+
+.ravenvault-notes-more-btn {
+    width: 100%;
+    white-space: normal;
+}
+
+/* Note List Rows (Transparent resting rows -> calm archival explorer with left accent rail) */
+.ravenvault-note-row {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border-radius: var(--rv-radius-sm);
+    border: 1px solid transparent;
+    border-left: 2px solid transparent;
+    background: transparent;
+    min-width: 0;
+    transition: border-color 120ms ease, opacity 120ms ease;
+}
+
+.ravenvault-note-row:hover:not(.is-active):not(.is-disabled) {
+    background: var(--rv-control-bg);
+}
+
+.ravenvault-note-row.is-active {
+    border-color: var(--rv-line-subtle);
+    border-left: 2px solid var(--rv-accent);
+    background: var(--rv-selected);
+    box-shadow: inset 0 1px 0 var(--rv-specular);
+}
+
+.ravenvault-note-row.is-disabled {
+    background: var(--rv-disabled-bg);
+    color: var(--rv-disabled-ink);
+    border: 1px dashed var(--rv-disabled-border);
+}
+
+.ravenvault-note-toggle {
+    margin: 0;
+    flex: 0 0 auto;
+    accent-color: var(--rv-accent);
+    opacity: 0.72;
+}
+
+.ravenvault-note-row:hover .ravenvault-note-toggle,
+.ravenvault-note-row.is-active .ravenvault-note-toggle,
+.ravenvault-note-toggle:focus-visible {
+    opacity: 1;
+}
+
+.ravenvault-note-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: inherit;
+    cursor: pointer;
+    padding: var(--rv-space-2xs) 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    line-height: 1.25;
+}
+
+.ravenvault-note-title-line {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.rv-entity-glyph {
+    width: 14px;
+    text-align: center;
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    flex: 0 0 auto;
+}
+
+.ravenvault-note-row.is-active .rv-entity-glyph {
+    color: var(--rv-tone-accent);
+}
+
+.ravenvault-note-title {
+    font-weight: 600;
+    font-size: var(--rv-text-md);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ravenvault-note-path {
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ravenvault-note-snippet {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    font-style: italic;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ravenvault-note-tokens {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-modal .ravenvault-note-pin {
+    flex: 0 0 auto;
+    min-height: var(--rv-control-xs);
+    padding: 0 var(--rv-space-2);
+    color: var(--rv-muted);
+    border-color: transparent;
+    background: transparent;
+    opacity: 0.72;
+    transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.ravenvault-modal .ravenvault-modal-notes-list .ravenvault-note-row .ravenvault-note-pin:is(:disabled, [aria-disabled="true"], .is-disabled) {
+    opacity: 0.72;
+}
+
+.ravenvault-note-row:hover .ravenvault-note-pin,
+.ravenvault-note-row.is-active .ravenvault-note-pin,
+.ravenvault-modal .ravenvault-note-pin:focus-visible,
+.ravenvault-modal .ravenvault-note-pin[aria-pressed="true"] {
+    opacity: 1;
+}
+
+.ravenvault-modal .ravenvault-note-pin:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    color: var(--rv-ink);
+    background: var(--rv-control-hover);
+    border-color: var(--rv-line);
+}
+
+.ravenvault-modal .ravenvault-note-pin[aria-pressed="true"]:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    color: var(--rv-ink);
+    background: var(--rv-selected);
+    border-color: var(--rv-accent-border);
+}
+
+.ravenvault-modal .ravenvault-note-pin[aria-pressed="true"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    background: var(--rv-accent-hover);
+}
+
+/* Badges & Pills (tabular-nums + declarative tones) */
+.rv-badge,
+.ravenvault-note-badge,
+.ravenvault-dirty-badge,
+.ravenvault-wand-badge {
+    font-variant-numeric: tabular-nums;
+}
+
+.rv-badge {
+    display: inline-flex;
+    align-items: center;
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border-radius: var(--rv-radius-pill);
+    border: 1px solid var(--rv-line);
+    background: var(--rv-control-bg);
+    color: var(--rv-ink);
+    white-space: nowrap;
+}
+
+.ravenvault-note-badge {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-ink);
+    padding: var(--rv-space-2xs) var(--rv-space-1);
+    border-radius: var(--rv-radius-xs);
+    border: 1px solid var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+    white-space: nowrap;
+}
+
+.ravenvault-dirty-badge {
+    font-size: var(--rv-text-xs);
+    font-weight: 700;
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border-radius: var(--rv-radius-pill);
+    white-space: nowrap;
+    border: 1px solid var(--rv-line);
+    background: var(--rv-control-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-dirty-badge:is([data-state="saved"], [data-tone="ready"]) {
+    border-color: var(--rv-tone-ready-border);
+    background: var(--rv-tone-ready-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-dirty-badge:is([data-state="dirty"], [data-tone="warn"]) {
+    border-color: var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-dirty-badge:is([data-state="saving"], [data-tone="accent"]) {
+    border-color: var(--rv-tone-accent-border);
+    background: var(--rv-tone-accent-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-dirty-badge[data-tone="danger"],
+.ravenvault-note-badge[data-tone="danger"],
+.rv-badge[data-tone="danger"] {
+    border-color: var(--rv-tone-danger-border);
+    background: var(--rv-tone-danger-bg);
+    color: var(--rv-ink);
+}
+
+.rv-badge[data-tone="ready"],
+.ravenvault-note-badge[data-tone="ready"] {
+    border-color: var(--rv-tone-ready-border);
+    background: var(--rv-tone-ready-bg);
+    color: var(--rv-ink);
+}
+
+.rv-badge[data-tone="warn"],
+.ravenvault-note-badge[data-tone="warn"] {
+    border-color: var(--rv-tone-warn-border);
+    background: var(--rv-tone-warn-bg);
+    color: var(--rv-ink);
+}
+
+.rv-badge[data-tone="accent"],
+.ravenvault-note-badge[data-tone="accent"] {
+    border-color: var(--rv-tone-accent-border);
+    background: var(--rv-tone-accent-bg);
+    color: var(--rv-ink);
+}
+
+.rv-badge[data-tone="neutral"],
+.ravenvault-note-badge[data-tone="neutral"],
+.ravenvault-dirty-badge:is([data-state="draft"], [data-tone="neutral"]) {
+    border-color: var(--rv-line);
+    background: var(--rv-control-bg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-modal-editor {
+    flex: 1 1 0;
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+    line-height: 1.55;
+    min-height: 240px;
+    resize: vertical;
+    width: 100%;
+    box-sizing: border-box;
+    min-width: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+/* ==========================================================================
+   Structured Note Workbench, Human Wiki Reader & Lite Lore IDE (v2.4)
+   ========================================================================== */
+
+.ravenvault-workbench-toolbar {
+    justify-content: space-between;
+    padding-bottom: var(--rv-space-2);
+    border-bottom: 1px solid var(--rv-line-subtle);
+}
+
+.ravenvault-editor-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    margin-left: auto;
+    min-width: 0;
+}
+
+.ravenvault-editor-path-bar {
+    justify-content: space-between;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    padding: 0 0 var(--rv-space-1);
+    border-bottom: 1px solid var(--rv-line-subtle);
+}
+
+.ravenvault-editor-path-main {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    flex: 1 1 180px;
+    min-width: 0;
+}
+
+.ravenvault-note-file-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.ravenvault-path-icon {
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    flex: 0 0 auto;
+}
+
+.ravenvault-modal input.text_pole.ravenvault-path-input:not([type="checkbox"]) {
+    border: none;
+    border-radius: var(--rv-radius-xs);
+    background: transparent;
+    padding: var(--rv-space-2xs) var(--rv-space-1);
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+    color: var(--rv-ink);
+}
+
+.ravenvault-modal input.text_pole.ravenvault-path-input:not([type="checkbox"]):hover:not(:disabled) {
+    background: var(--rv-control-bg);
+}
+
+.ravenvault-modal input.text_pole.ravenvault-path-input:not([type="checkbox"]):focus-visible {
+    background: var(--rv-control-bg);
+}
+
+/* Recessed Segmented Pill-Track Mode Bar (Read · Edit · Raw .md) */
+.ravenvault-mode-bar {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2xs);
+    padding: var(--rv-space-2xs);
+    border: none;
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-well);
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--rv-shadow) 24%, transparent);
+    min-width: 0;
+}
+
+.ravenvault-mode-btn {
+    border: 1px solid transparent;
+}
+
+.ravenvault-mode-btn[aria-pressed="false"] {
+    color: var(--rv-muted);
+}
+
+.ravenvault-mode-btn[aria-pressed="true"],
+.ravenvault-mode-btn.is-active {
+    color: var(--rv-ink);
+    background: var(--rv-bg-plane);
+    border-color: var(--rv-line);
+    box-shadow: var(--rv-elev-sm);
+    font-weight: 600;
+}
+
+kbd.rv-kbd {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--rv-space-1);
+    border-radius: var(--rv-radius-xs);
+    border: 1px solid var(--rv-line);
+    background: color-mix(in srgb, var(--rv-bg-well) 85%, transparent);
+    color: var(--rv-muted);
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    line-height: 1.25;
+    margin-left: var(--rv-space-2xs);
+    box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--rv-shadow) 24%, transparent);
+}
+
+mark.rv-match {
+    background: color-mix(in srgb, var(--rv-accent) 28%, transparent);
+    color: var(--rv-ink);
+    border-radius: var(--rv-radius-xs);
+    padding: 0 var(--rv-space-2xs);
+    font-weight: 700;
+}
+
+.ravenvault-reader-pane {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--rv-space-3) var(--rv-space-4) var(--rv-space-4);
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--rv-ink);
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-3);
+    min-width: 0;
+    box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-reader-meta {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    padding-bottom: var(--rv-space-2);
+    border-bottom: 1px solid var(--rv-line-subtle);
+    max-width: 66ch;
+    width: 100%;
+    min-width: 0;
+}
+
+.ravenvault-reader-title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-reader-entity-icon {
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-well);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--rv-tone-accent);
+    font-size: var(--rv-text-sm);
+    flex: 0 0 auto;
+}
+
+.ravenvault-reader-title {
+    margin: 0;
+    font-size: var(--rv-text-title);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--rv-ink);
+    line-height: 1.22;
+    word-break: break-word;
+}
+
+.ravenvault-reader-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-reader-meta-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-bg-well);
+    color: var(--rv-muted);
+    font-size: var(--rv-text-xs);
+    border: none;
+}
+
+.ravenvault-reader-summary {
+    margin: var(--rv-space-1) 0 0;
+    font-size: var(--rv-text-sm);
+    color: var(--rv-muted);
+    line-height: 1.4;
+}
+
+.ravenvault-reader-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-3);
+    font-size: var(--rv-text-base);
+    line-height: 1.65;
+    color: var(--rv-ink);
+    max-width: 66ch;
+    width: 100%;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.ravenvault-reader-heading {
+    margin: var(--rv-space-3) 0 0;
+    color: var(--rv-ink);
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
+}
+
+.ravenvault-reader-body > h2.ravenvault-reader-heading {
+    padding-bottom: var(--rv-space-1);
+    border-bottom: 1px solid var(--rv-line-subtle);
+}
+
+.ravenvault-reader-heading:first-child {
+    margin-top: 0;
+}
+
+.ravenvault-reader-p {
+    margin: 0;
+}
+
+.ravenvault-reader-list {
+    margin: 0;
+    padding-left: var(--rv-space-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+}
+
+.ravenvault-reader-quote {
+    margin: 0;
+    padding: var(--rv-space-1) var(--rv-space-3);
+    border: none;
+    border-left: 2px solid var(--rv-accent-border);
+    background: var(--rv-bg-well);
+    border-radius: 0 var(--rv-radius-xs) var(--rv-radius-xs) 0;
+    color: var(--rv-ink);
+}
+
+.ravenvault-reader-code {
+    margin: 0;
+    padding: var(--rv-space-3);
+    border: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-well);
+    box-shadow: inset 0 1px 3px color-mix(in srgb, var(--rv-shadow) 24%, transparent);
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+    line-height: 1.5;
+    overflow-x: auto;
+}
+
+.ravenvault-reader-code > code {
+    display: block;
+    background: transparent;
+    border: none;
+    border-radius: 0;
+    padding: 0;
+    color: var(--rv-ink);
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
+    white-space: pre;
+}
+
+.rv-hl-key {
+    color: var(--rv-tone-accent);
+    font-weight: 600;
+}
+
+.rv-hl-str {
+    color: var(--rv-tone-ready);
+}
+
+.rv-hl-num {
+    color: var(--rv-tone-warn);
+}
+
+.rv-hl-comment {
+    color: var(--rv-muted);
+    font-style: italic;
+}
+
+.ravenvault-reader-inline-code {
+    padding: 0 var(--rv-space-1);
+    border: none;
+    border-radius: var(--rv-radius-xs);
+    background: var(--rv-bg-well);
+    color: var(--rv-ink);
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+    line-height: inherit;
+}
+
+.ravenvault-reader-hr {
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    background: none;
+    height: 0;
+    min-height: 0;
+    margin: var(--rv-space-1) 0;
+}
+
+.ravenvault-wikilink {
+    display: inline;
+    padding: 0 var(--rv-space-2xs);
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: var(--rv-tone-accent);
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+    border-radius: var(--rv-radius-xs);
+}
+
+.ravenvault-wikilink:hover {
+    background: var(--rv-accent-subtle);
+}
+
+.ravenvault-wikilink.is-missing {
+    color: var(--rv-tone-warn);
+    text-decoration-style: dashed;
+}
+
+.ravenvault-reader-connections {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding-top: var(--rv-space-2);
+    margin-top: auto;
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    background: transparent;
+    max-width: 66ch;
+    width: 100%;
+    min-width: 0;
+}
+
+.ravenvault-reader-conn-title {
+    font-size: var(--rv-text-sm);
+    font-weight: 700;
+    color: var(--rv-ink);
+}
+
+.ravenvault-reader-conn-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-reader-conn-label {
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--rv-muted);
+}
+
+.ravenvault-connection-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--rv-control-xs);
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    border: none;
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-accent-subtle);
+    color: var(--rv-tone-accent);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.ravenvault-connection-chip:hover {
+    background: var(--rv-accent-hover);
+}
+
+.ravenvault-connection-chip.is-missing {
+    background: var(--rv-tone-warn-bg);
+    color: var(--rv-tone-warn);
+    text-decoration: underline;
+    text-decoration-style: dashed;
+}
+
+.ravenvault-edit-pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    gap: var(--rv-space-2);
+    border: none;
+    background: transparent;
+    min-width: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-note-props {
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    border-bottom: 1px solid var(--rv-line-subtle);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-well);
+    padding: var(--rv-space-1) var(--rv-space-2);
+}
+
+.ravenvault-note-props[open] {
+    background: var(--rv-bg-plane);
+    padding: var(--rv-space-1) var(--rv-space-2) var(--rv-space-2);
+}
+
+.ravenvault-note-props > .ravenvault-inline-summary {
+    color: var(--rv-ink);
+    padding: var(--rv-space-1) 0;
+}
+
+.ravenvault-note-props[open] > .ravenvault-inline-summary {
+    border-bottom: 1px solid var(--rv-line-subtle);
+    padding-bottom: var(--rv-space-1);
+}
+
+.ravenvault-props-custom-badge {
+    margin-left: auto;
+}
+
+.ravenvault-props-flags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-3);
+    min-width: 0;
+}
+
+.ravenvault-chip-editor {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-height: var(--rv-control-sm);
+    padding: var(--rv-space-1);
+    border: 1px solid var(--rv-line);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-control-bg);
+    box-sizing: border-box;
+    min-width: 0;
+    cursor: text;
+}
+
+.ravenvault-chip-editor:focus-within {
+    border-color: var(--rv-accent-border);
+}
+
+.ravenvault-chip-list {
+    display: contents;
+}
+
+.ravenvault-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-2xs) var(--rv-space-1) var(--rv-space-2xs) var(--rv-space-2);
+    border: none;
+    border-radius: var(--rv-radius-pill);
+    background: var(--rv-accent-subtle);
+    color: var(--rv-ink);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.ravenvault-chip-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ravenvault-chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--rv-control-xs);
+    padding: 0 var(--rv-space-1);
+    border: none;
+    border-radius: var(--rv-radius-pill);
+    background: transparent;
+    color: var(--rv-ink);
+    cursor: pointer;
+    font-size: var(--rv-text-xs);
+}
+
+.ravenvault-chip-remove:hover {
+    background: var(--rv-accent-hover);
+}
+
+.ravenvault-chip-input {
+    flex: 1 1 90px;
+    min-width: 60px;
+    min-height: var(--rv-control-xs);
+    padding: 0 var(--rv-space-1);
+    border: none;
+    background: transparent;
+    color: var(--rv-ink);
+    font-size: var(--rv-text-sm);
+    box-sizing: border-box;
+}
+
+.ravenvault-relations-editor {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    border: none;
+    background: transparent;
+    min-width: 0;
+}
+
+.ravenvault-relations-add-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-relations-add-row .ravenvault-rel-predicate-wrap {
+    flex: 0 1 128px;
+    min-width: 104px;
+}
+
+.ravenvault-relations-add-row input.text_pole {
+    flex: 1 1 130px;
+    min-width: 90px;
+}
+
+.ravenvault-relations-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-ide-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-1) 0;
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    background: transparent;
+    min-width: 0;
+}
+
+.ravenvault-ide-jumper-wrap {
+    flex: 1 1 128px;
+    min-width: 104px;
+    max-width: 220px;
+}
+
+.ravenvault-ide-jumper {
+    width: 100%;
+}
+
+.ravenvault-ide-telemetry {
+    margin-left: auto;
+    font-size: var(--rv-text-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--rv-muted);
+    white-space: nowrap;
+}
+
+.ravenvault-ide-telemetry[data-tone="warn"] {
+    color: var(--rv-tone-warn);
+    font-weight: 600;
+}
+
+.ravenvault-autocomplete-listbox {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2xs);
+    max-height: min(32dvh, 220px);
+    overflow-y: auto;
+    padding: var(--rv-space-1);
+    border: 1px solid var(--rv-accent-border);
+    border-radius: var(--rv-radius-sm);
+    background: var(--rv-bg-plane);
+    box-shadow: 0 4px 14px color-mix(in srgb, var(--rv-shadow) 35%, transparent);
+    z-index: 20;
+    min-width: 0;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+.ravenvault-autocomplete-option {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border-radius: var(--rv-radius-xs);
+    cursor: pointer;
+    color: var(--rv-ink);
+    min-width: 0;
+}
+
+.ravenvault-autocomplete-option:hover,
+.ravenvault-autocomplete-option.is-active,
+.ravenvault-autocomplete-option[aria-selected="true"] {
+    background: var(--rv-selected);
+}
+
+.ravenvault-autocomplete-title {
+    font-size: var(--rv-text-sm);
+    font-weight: 600;
+    color: var(--rv-ink);
+}
+
+.ravenvault-autocomplete-meta {
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-xs);
+    color: var(--rv-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ==========================================================================
+   Magic Wand Menu Row (#ravenvault_wand_container — sibling <button> controls)
+   ========================================================================== */
+
+#extensionsMenu > #ravenvault_wand_container > .ravenvault-wand-row {
+    padding: 0 var(--rv-space-1) 0 0;
+    align-items: center;
+    column-gap: var(--rv-space-1);
+}
+
+#extensionsMenu > #ravenvault_wand_container > .ravenvault-wand-row:has(:focus-visible) {
+    opacity: 1;
+}
+
+.ravenvault-wand-trigger {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    column-gap: 10px;
+    padding: 5px 0 5px 5px;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.ravenvault-wand-label {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.ravenvault-wand-badge {
+    margin-left: auto;
+    padding: var(--rv-space-2xs) var(--rv-space-2);
+    font-size: var(--rv-text-xs);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1.4;
+    border-radius: var(--rv-radius-pill);
+    cursor: pointer;
+    color: var(--rv-ink);
+    background: var(--rv-control-bg);
+    border: 1px solid var(--rv-line);
+    opacity: 0.85;
+    transition: opacity 0.15s ease, border-color 0.15s ease;
+}
+
+.ravenvault-wand-badge:hover {
+    opacity: 1;
+}
+
+.ravenvault-wand-badge[data-tone="neutral"] {
+    color: var(--rv-ink);
+    background: var(--rv-control-bg);
+    border-color: var(--rv-line);
+}
+
+.ravenvault-wand-badge:is(.is-enabled, [data-tone="ready"]) {
+    opacity: 1;
+    color: var(--rv-ink);
+    background: var(--rv-tone-ready-bg);
+    border-color: var(--rv-tone-ready-border);
+}
+
+.ravenvault-wand-badge:is(.is-setup, [data-tone="warn"]) {
+    opacity: 1;
+    color: var(--rv-ink);
+    background: var(--rv-tone-warn-bg);
+    border-color: var(--rv-tone-warn-border);
+}
+
+.ravenvault-wand-badge[data-tone="danger"] {
+    opacity: 1;
+    color: var(--rv-ink);
+    background: var(--rv-tone-danger-bg);
+    border-color: var(--rv-tone-danger-border);
+}
+
+.ravenvault-wand-badge[data-tone="accent"] {
+    opacity: 1;
+    color: var(--rv-ink);
+    background: var(--rv-tone-accent-bg);
+    border-color: var(--rv-tone-accent-border);
+}
+
+/* ==========================================================================
+   Server Plugin Disconnected Setup Walkthrough (De-Boxed Hairline Steps)
+   ========================================================================== */
+
+.popup:has(.ravenvault-setup-modal) {
+    width: min(600px, 92dvw);
+}
+
+.ravenvault-walkthrough {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-3);
+    text-align: left;
+    min-width: 0;
+}
+
+.ravenvault-setup-modal {
+    width: 100%;
+    min-width: min(560px, 88vw);
+    max-width: 640px;
+    padding: var(--rv-space-1) var(--rv-space-2xs);
+    box-sizing: border-box;
+    container-type: inline-size;
+}
+
+.ravenvault-walkthrough-header {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--rv-space-3);
+    min-width: 0;
+}
+
+.ravenvault-walkthrough-icon {
+    font-size: calc(var(--mainFontSize, 15px) * 1.25);
+    color: var(--rv-accent);
+    flex: 0 0 auto;
+}
+
+.ravenvault-walkthrough-heading {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    min-width: 0;
+}
+
+.ravenvault-walkthrough-title {
+    font-weight: 700;
+    font-size: var(--rv-text-lg);
+    color: var(--rv-ink);
+}
+
+.ravenvault-walkthrough-steps {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-walkthrough-step {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-2) 0 0;
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    border-radius: 0;
+    background: transparent;
+    min-width: 0;
+}
+
+.ravenvault-walkthrough-step:first-child {
+    border-top: none;
+    padding-top: 0;
+}
+
+.ravenvault-walkthrough-step-label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--rv-space-2);
+    font-size: var(--rv-text-md);
+    min-width: 0;
+}
+
+.ravenvault-code-row {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-code-snippet {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: var(--rv-space-1) var(--rv-space-2);
+    border-radius: var(--rv-radius-xs);
+    font-family: var(--rv-font-mono);
+    font-size: var(--rv-text-sm);
+    overflow-x: auto;
+    white-space: nowrap;
+    color: var(--rv-ink);
+    background: var(--rv-bg-well);
+    border: 1px solid var(--rv-line);
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) .ravenvault-code-row .ravenvault-copy-btn {
+    flex: 0 0 auto;
+    width: max-content;
+    min-width: calc(6.5ch + var(--rv-space-3) * 2);
+    max-width: none;
+    height: auto;
+    min-height: var(--rv-control-xs);
+    aspect-ratio: auto;
+    padding: var(--rv-space-1) var(--rv-space-3);
+    white-space: nowrap;
+    overflow: visible;
+    box-sizing: border-box;
+}
+
+/* ==========================================================================
+   Container-Aware Internal Layout Adaptation
+   ========================================================================== */
+
+@container (max-width: 640px) {
+    .ravenvault-workspace-panel {
+        flex: 0 0 auto;
+    }
+
+    .ravenvault-modal-grid {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto;
+        flex: 0 0 auto;
+        min-height: 0;
+    }
+
+    .ravenvault-browser-pane {
+        border-right: none;
+        border-bottom: 1px solid var(--rv-line-subtle);
+        overflow: visible;
+    }
+
+    .ravenvault-workbench-pane {
+        overflow: visible;
+    }
+
+    .ravenvault-modal-notes-list,
+    .ravenvault-episodic-list {
+        flex: 0 0 auto;
+        max-height: 280px;
+    }
+
+    .ravenvault-memory-editor-form {
+        flex: 0 0 auto;
+        overflow: visible;
+    }
+
+    kbd.rv-kbd {
+        display: none;
+    }
+
+    .ravenvault-memory-field-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ravenvault-memory-topbar-actions {
+        flex: 1 1 100%;
+        width: 100%;
+    }
+
+    .ravenvault-memory-mode-wrap {
+        flex: 1 1 100%;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    .ravenvault-reader-pane {
+        flex: 0 0 auto;
+        max-height: min(50dvh, 450px);
+    }
+
+    .ravenvault-modal-bar {
+        flex-wrap: wrap;
+    }
+
+    .ravenvault-vault-select-wrap {
+        max-width: none;
+    }
+
+    .ravenvault-modal-topbar-manage {
+        flex: 1 1 100%;
+        justify-content: flex-start;
+        padding-left: 0;
+        padding-top: var(--rv-space-2);
+        border-left: none;
+        border-top: 1px solid var(--rv-line-subtle);
+    }
+
+    .ravenvault-confirm-input,
+    .ravenvault-confirm-select-wrap {
+        max-width: 100%;
+        width: 100%;
+    }
+
+    .ravenvault-banner-retrieval {
+        margin-left: 0;
+    }
+
+    .ravenvault-editor-actions {
+        margin-left: 0;
+    }
+
+    .ravenvault-modal-compiler-row {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .ravenvault-modal-compiler-row .ravenvault-field-label,
+    .ravenvault-modal-compiler-row .ravenvault-field-control,
+    .ravenvault-modal-compiler-row .rv-field-control {
+        flex: 1 1 auto;
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+    }
+}
+
+@container (max-width: 420px) {
+    .ravenvault-browser-controls {
+        grid-template-columns: 1fr;
+    }
+
+    .ravenvault-drawer-body .menu_button:not(.ravenvault-copy-btn),
+    .ravenvault-modal .menu_button:not(.ravenvault-copy-btn),
+    .ravenvault-setup-modal .menu_button:not(.ravenvault-copy-btn),
+    .ravenvault-modal-compiler-row label {
+        white-space: normal;
+    }
+
+    .ravenvault-inline-pair {
+        flex-wrap: wrap;
+    }
+
+    .ravenvault-confirm-actions {
+        width: 100%;
+    }
+
+    .ravenvault-confirm-actions .menu_button {
+        flex: 1 1 auto;
+    }
+
+    .ravenvault-note-row {
+        flex-wrap: wrap;
+        gap: var(--rv-space-1);
+    }
+
+    .ravenvault-note-select {
+        min-width: 120px;
+        flex: 1 1 120px;
+    }
+
+    .ravenvault-note-pin {
+        flex-shrink: 0;
+        white-space: nowrap;
+    }
+
+    .ravenvault-ide-telemetry {
+        margin-left: 0;
+    }
+
+    .ravenvault-ide-jumper-wrap {
+        max-width: 100%;
+    }
+
+    .ravenvault-episodic-row {
+        flex-wrap: wrap;
+        gap: var(--rv-space-1);
+    }
+
+    .ravenvault-episodic-select {
+        flex: 1 1 100%;
+        max-width: 100%;
+    }
+
+    .ravenvault-memory-counter {
+        white-space: normal;
+    }
+
+    .ravenvault-memory-editor-status-group .rv-badge,
+    .ravenvault-memory-editor-status-group .ravenvault-dirty-badge,
+    .ravenvault-memory-editor-status-group .ravenvault-note-badge {
+        white-space: normal;
+        word-break: break-word;
+        max-width: 100%;
+    }
+
+    .ravenvault-modal .ravenvault-workspace-tab {
+        white-space: normal;
+    }
+
+    .ravenvault-episodic-refresh-btn,
+    .ravenvault-episodic-supersede-btn {
+        margin-left: 0;
+    }
+}
+
+@container (max-width: 360px) {
+    .ravenvault-field-row,
+    .rv-field {
+        flex-wrap: wrap;
+        gap: var(--rv-space-1);
+    }
+
+    .ravenvault-field-row > .ravenvault-field-label,
+    .rv-field > .ravenvault-field-label,
+    .ravenvault-field-control,
+    .rv-field-control {
+        flex: 1 1 100%;
+        width: 100%;
+        min-width: 0;
+    }
+
+    .ravenvault-relations-add-row .ravenvault-rel-predicate-wrap,
+    .ravenvault-relations-add-row input.text_pole {
+        flex: 1 1 100%;
+        width: 100%;
+    }
+}
+
+@container (max-width: 340px) {
+    .ravenvault-btn-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .ravenvault-grid-span2 {
+        grid-column: auto;
+    }
+}
+
+/* ==========================================================================
+   Viewport Shell Sizing & User Accessibility Media Preferences
+   ========================================================================== */
+
+@media (max-width: 720px) {
+    .popup:has(.ravenvault-modal) {
+        width: min(1120px, 96dvw);
+    }
+
+    .popup:has(.ravenvault-setup-modal) {
+        width: min(640px, 96dvw);
+    }
+
+    .ravenvault-setup-modal {
+        min-width: 0;
+        width: 100%;
+    }
+}
+
+@media (max-width: 480px) {
+    .popup:has(.ravenvault-modal),
+    .popup:has(.ravenvault-setup-modal) {
+        width: 98dvw;
+    }
+
+    .ravenvault-setup-modal {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .ravenvault-settings .menu_button:not(.ravenvault-copy-btn),
+    .ravenvault-setup-modal .menu_button:not(.ravenvault-copy-btn),
+    .ravenvault-modal .menu_button:not(.ravenvault-copy-btn) {
+        white-space: normal;
+    }
+
+    .ravenvault-settings [data-variant="primary"],
+    .ravenvault-modal [data-variant="primary"]:not(.ravenvault-mode-btn),
+    .ravenvault-setup-modal [data-variant="primary"],
+    .ravenvault-primary-btn {
+        min-height: var(--rv-control-touch);
+    }
+}
+
+@media (hover: none), (pointer: coarse) {
+    .ravenvault-modal .ravenvault-note-pin {
+        opacity: 1;
+    }
+
+    kbd.rv-kbd {
+        display: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ravenvault-wand-badge,
+    .ravenvault-details-caret,
+    .ravenvault-inline-caret,
+    .ravenvault-menu-caret,
+    .ravenvault-note-row,
+    .ravenvault-modal .ravenvault-note-pin,
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"],
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::after,
+    .ravenvault-settings .menu_button,
+    .ravenvault-modal .menu_button,
+    .ravenvault-setup-modal .menu_button {
+        transition: none;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-setup-modal, .ravenvault-modal)
+        .menu_button:active:not(:disabled, [aria-disabled="true"], .is-disabled) {
+        transform: none;
+    }
+
+    .ravenvault-status-strip[data-busy="true"] .ravenvault-status-icon,
+    .ravenvault-settings .fa-spin,
+    .ravenvault-modal .fa-spin,
+    .ravenvault-setup-modal .fa-spin {
+        animation: none;
+    }
+}
+
+@media (forced-colors: active) {
+    .ravenvault-card,
+    .ravenvault-onboarding-hero,
+    .ravenvault-details,
+    .ravenvault-context-banner,
+    .ravenvault-import-bar,
+    .ravenvault-empty-card,
+    .ravenvault-modal-notes-list,
+    .ravenvault-code-snippet,
+    .ravenvault-confirm-bar,
+    .ravenvault-target-indicator,
+    .ravenvault-target-banner,
+    .ravenvault-preview[readonly],
+    .ravenvault-dirty-badge,
+    .ravenvault-note-badge,
+    .rv-badge,
+    .ravenvault-modal .ravenvault-note-pin,
+    .ravenvault-wand-badge,
+    .ravenvault-reader-pane,
+    .ravenvault-chip-editor,
+    .ravenvault-autocomplete-listbox,
+    .ravenvault-menu-popover,
+    .ravenvault-tooltip,
+    kbd.rv-kbd,
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"],
+    .ravenvault-mode-btn[aria-pressed="true"] {
+        border-color: CanvasText;
+    }
+
+    .ravenvault-modal .ravenvault-note-pin {
+        opacity: 1;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::after {
+        background: CanvasText;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked {
+        background: Highlight;
+        border-color: Highlight;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::after {
+        background: HighlightText;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal) :is(.checkbox_label, .ravenvault-modal-enable) input.rv-switch[type="checkbox"]:disabled,
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked {
+        background: Canvas;
+        border-color: GrayText;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled::after,
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked::after {
+        background: GrayText;
+    }
+
+    mark.rv-match {
+        background: Highlight;
+        color: HighlightText;
+    }
+
+    .ravenvault-subpanel,
+    .ravenvault-kv-warning,
+    .ravenvault-pinned-notice,
+    .ravenvault-status-strip,
+    .ravenvault-external-path-row,
+    .ravenvault-episodic-preflight,
+    .ravenvault-inline-confirm-bar,
+    .ravenvault-reader-quote {
+        border-left-color: Highlight;
+    }
+
+    .ravenvault-note-row.is-active,
+    .ravenvault-episodic-row.is-active,
+    .ravenvault-modal .ravenvault-note-pin[aria-pressed="true"],
+    .ravenvault-mode-btn[aria-pressed="true"],
+    .ravenvault-modal .ravenvault-workspace-tab[aria-selected="true"],
+    .ravenvault-autocomplete-option.is-active,
+    .ravenvault-autocomplete-option[aria-selected="true"] {
+        border-color: Highlight;
+        background: Highlight;
+        color: HighlightText;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, #ravenvault_wand_container)
+        :is(a, button, input, select, textarea, summary, label.menu_button, [role="button"], [tabindex]):focus-visible {
+        outline-color: Highlight;
+    }
+}

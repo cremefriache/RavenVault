@@ -1,0 +1,131 @@
+{
+  "name": "ravenvault",
+  "version": "2.0.0",
+  "license": "AGPL-3.0",
+  "engines": {
+    "node": ">=22.5.0",
+    "sillytavern": ">=1.20.0"
+  },
+  "files": {
+    "install.sh": {
+      "bytes": 1721,
+      "sha256": "1cf3bf9775cb2e4cdbf5417e91d0a172aab2849b399c65bd911d533f9f295aad"
+    },
+    "LICENSE": {
+      "bytes": 34523,
+      "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+    },
+    "README.md": {
+      "bytes": 2545,
+      "sha256": "41ec1f308898f341bf694a0ffa95950b5b9bae97e11d6f01d68125e5639ffd9b"
+    },
+    "server-plugin/core/db-driver.mjs": {
+      "bytes": 672,
+      "sha256": "6048f168a479a46aa9ea1a965cd33160eb3554f0e66a24e515e16127d0c86cc7"
+    },
+    "server-plugin/core/doc-compiler.mjs": {
+      "bytes": 83809,
+      "sha256": "d55e4d81ba5c37676a9b80e1c6f31e00eea87d6d4662b95ce5f5e4576625863f"
+    },
+    "server-plugin/core/embedder-worker.mjs": {
+      "bytes": 5572,
+      "sha256": "17a4d7b43d5008b1cddef4298c89b41028413b7c16f97f54daab8bf2202ae183"
+    },
+    "server-plugin/core/embedder.mjs": {
+      "bytes": 10923,
+      "sha256": "3fa84182e8b47cc44b7e739a3717ba234373f2c7c8cdf06d368ba6621e9062aa"
+    },
+    "server-plugin/core/episodic-extractor.mjs": {
+      "bytes": 220579,
+      "sha256": "bc8760f615c3397f79a41f372d1523dbbb5e6157d2fe69ea5946f2111f1db4df"
+    },
+    "server-plugin/core/episodic-ledger.mjs": {
+      "bytes": 492110,
+      "sha256": "265575ae0ec7d7ac419c30ed38dcf358915cd4cc47636a29f85cfb2feae27f0b"
+    },
+    "server-plugin/core/lorebook-converter.mjs": {
+      "bytes": 28050,
+      "sha256": "72f1058fab4a9d1ff3c68adba55ae7df842ac7b7008d001c98a3ab3ee379fc3f"
+    },
+    "server-plugin/core/markdown-parser.mjs": {
+      "bytes": 85420,
+      "sha256": "9d931d8ac3060a1d76183a88541ffdfae50716a4e9149dd6c87d2e92921fb857"
+    },
+    "server-plugin/core/memory-consolidator.mjs": {
+      "bytes": 249683,
+      "sha256": "2b852a2748b799014bc6351ea695b1ca45f365c88209eb75096ad7b7df911389"
+    },
+    "server-plugin/core/net-guard.mjs": {
+      "bytes": 14139,
+      "sha256": "33e71c2dcbdf52b9b36ccadec0bdc409c73ea3980f0e372279c2287efa71d59c"
+    },
+    "server-plugin/core/runtime.mjs": {
+      "bytes": 13484,
+      "sha256": "8946c41285cb61f4353bb520fa4ec8e105d9e309c47c6bf33181da06c298ccab"
+    },
+    "server-plugin/core/temporal-anchor.mjs": {
+      "bytes": 57119,
+      "sha256": "1367d5c9d0a91a3c5c740e1196b849815613fdf84a4470e2915366c78aad9d9d"
+    },
+    "server-plugin/core/transformers-worker.mjs": {
+      "bytes": 7756,
+      "sha256": "9ca1bb0cce6827d8e8370c8ef3bfde041dbf733579a495f3528f6fa6f0bf2bc2"
+    },
+    "server-plugin/core/vault-export.mjs": {
+      "bytes": 21737,
+      "sha256": "a40ccf11922cb06f6bba9a67b20bb14738b65be962161e36a32d121414d5fbfc"
+    },
+    "server-plugin/core/vault-index.mjs": {
+      "bytes": 297290,
+      "sha256": "152f3e6f79d7d060127c003e332b3fef7e30d8163f1de0933682f23b3305de62"
+    },
+    "server-plugin/core/yaml-engine.mjs": {
+      "bytes": 1901,
+      "sha256": "c38359e76e48281a323bcf6132b910ed86bc5d49f3b66f1b24c487003aa1ac74"
+    },
+    "server-plugin/index.mjs": {
+      "bytes": 501034,
+      "sha256": "3edbf1562357dde1124521af299f35bbb06da5fe865a2078621afac88a762173"
+    },
+    "server-plugin/LICENSE": {
+      "bytes": 34523,
+      "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+    },
+    "server-plugin/package.json": {
+      "bytes": 365,
+      "sha256": "eb5d0ec5e903bcb47dad82842ee0612db23858565e28de4cbc57c103c3545b6f"
+    },
+    "server-plugin/README.md": {
+      "bytes": 746,
+      "sha256": "1399189a109f7eff5aaf048295dfc5c9946db5e91c20e5f8c3dab82676f2f525"
+    },
+    "ui-extension/index.js": {
+      "bytes": 739497,
+      "sha256": "ad38aa3b0dd519d2c0c043f00d1178c4d3ad9e77b5c75bbceaee4f6aa76418ca"
+    },
+    "ui-extension/LICENSE": {
+      "bytes": 34523,
+      "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
+    },
+    "ui-extension/manifest.json": {
+      "bytes": 466,
+      "sha256": "cfab940e4c4b788cb137f7cb38f1adf616e85071eb541e43a289fc0077680959"
+    },
+    "ui-extension/molecules.js": {
+      "bytes": 318149,
+      "sha256": "0b15dd7658efdd71122689d7cee0b710091ce3665e87e5f9a079382b39af3b7c"
+    },
+    "ui-extension/README.md": {
+      "bytes": 662,
+      "sha256": "32d40daec79fba8322bf6056d8b0ffc49e4b9543cbae1a2cb5754ac4b7052a42"
+    },
+    "ui-extension/settings.html": {
+      "bytes": 40425,
+      "sha256": "ea5d9bfae986939b973efb9d581c8403233e290c22f75f3d7d862468d0625409"
+    },
+    "ui-extension/style.css": {
+      "bytes": 108787,
+      "sha256": "ac579a7c4b2797f42e9f627a186920f5765c6a789027c4ec55098304aff05516"
+    }
+  }
+}
