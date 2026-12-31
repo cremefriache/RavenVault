@@ -6,7 +6,9 @@
 .ravenvault-settings,
 .ravenvault-modal,
 .ravenvault-setup-modal,
-#ravenvault_wand_container {
+.ravenvault-changelog-modal,
+#ravenvault_wand_container,
+#ravenvault_char_toggle_btn {
     /* Host-inherited base values */
     --rv-base-fallback: rgb(23, 23, 23);
     --rv-base: var(--SmartThemeBlurTintColor, var(--rv-base-fallback));
@@ -61,6 +63,11 @@
     --rv-disabled-ink: color-mix(in srgb, var(--rv-ink) 52%, transparent);
     --rv-disabled-border: color-mix(in srgb, var(--rv-ink) 20%, transparent);
 
+    /* Opaque Hero Switch Track Fills (clamped to alpha=1 in @supports so hidden input can never ghost through) */
+    --rv-switch-bg: var(--rv-bg-well);
+    --rv-switch-checked-bg: var(--rv-primary-bg);
+    --rv-switch-disabled-bg: var(--rv-disabled-bg);
+
     /* Spacing Scale (gap-first) */
     --rv-space-2xs: 2px;
     --rv-space-1: 4px;
@@ -94,9 +101,12 @@
 /* Progressive glassmorphism contrast stabilizer: preserves SmartTheme RGB hue
    while preventing low-alpha --SmartThemeBlurTintColor backdrops from washing out text */
 @supports (color: color(from black srgb r g b)) {
-    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, #ravenvault_wand_container) {
+    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal, #ravenvault_wand_container, #ravenvault_char_toggle_btn) {
         --rv-base: color(from var(--SmartThemeBlurTintColor, var(--rv-base-fallback)) srgb r g b / 0.96);
         --rv-base-solid: color(from var(--SmartThemeBlurTintColor, var(--rv-base-fallback)) srgb r g b / 1);
+        --rv-switch-bg: color(from var(--rv-bg-well) srgb r g b / 1);
+        --rv-switch-checked-bg: color(from var(--rv-primary-bg) srgb r g b / 1);
+        --rv-switch-disabled-bg: color(from var(--rv-disabled-bg) srgb r g b / 1);
     }
 }
 
@@ -107,6 +117,16 @@
 .ravenvault-settings [hidden],
 .ravenvault-modal [hidden],
 .ravenvault-setup-modal [hidden],
+.ravenvault-changelog-modal [hidden],
+.ravenvault-changelog-modal[hidden],
+.ravenvault-changelog-body[hidden],
+.ravenvault-changelog-retry-row[hidden],
+#ravenvault_char_toggle_btn[hidden],
+.ravenvault-guided-confirm-slot[hidden],
+.ravenvault-onboarding-stepper[hidden],
+.ravenvault-onboarding-step-panel[hidden],
+.ravenvault-onboarding-step-chip[hidden],
+.ravenvault-onboarding-rec-badge[hidden],
 .ravenvault-walkthrough[hidden],
 #ravenvault_connected_view[hidden],
 .ravenvault-hint[hidden],
@@ -138,6 +158,8 @@
 .ravenvault-memory-restricted-hint[hidden],
 .ravenvault-tab-count[hidden],
 .ravenvault-kv-warning[hidden],
+.ravenvault-inline-details[hidden],
+.ravenvault-modal-tool-tray[hidden],
 .ravenvault-tooltip[hidden] {
     display: none !important;
 }
@@ -148,12 +170,14 @@
 
 .ravenvault-settings,
 .ravenvault-modal,
-.ravenvault-setup-modal {
+.ravenvault-setup-modal,
+.ravenvault-changelog-modal {
     color: var(--rv-ink);
 }
 
 .ravenvault-modal,
-.ravenvault-setup-modal {
+.ravenvault-setup-modal,
+.ravenvault-changelog-modal {
     background: var(--rv-bg-shell);
     border-radius: var(--rv-radius-sm);
 }
@@ -171,7 +195,7 @@
     container-type: inline-size;
 }
 
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) .gap5px,
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .gap5px,
 #ravenvault_connected_view {
     display: flex;
     flex-direction: column;
@@ -179,13 +203,15 @@
     min-width: 0;
 }
 
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) .flex-container.gap5px:not(.flexFlowColumn) {
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .flex-container.gap5px:not(.flexFlowColumn) {
     flex-direction: row;
 }
 
 /* Focus rings */
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, #ravenvault_wand_container)
-    :is(a, button, input, select, textarea, summary, label.menu_button, [role="button"], [tabindex]):focus-visible {
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal, #ravenvault_wand_container, #ravenvault_char_toggle_btn)
+    :is(a, button, input:not(.rv-switch), select, textarea, summary, label.menu_button, [role="button"], [tabindex]):focus-visible,
+#ravenvault_char_toggle_btn:focus-visible,
+:is(.ravenvault-settings, .ravenvault-modal) .rv-switch-wrap:has(> input.rv-switch:focus-visible) {
     outline: 2px solid var(--rv-accent);
     outline-offset: 2px;
 }
@@ -194,14 +220,14 @@
    Normalized Form Inputs, Selects, Buttons, Variants, Sizes & Disabled State
    ========================================================================== */
 
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) .text_pole {
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .text_pole {
     margin: 0;
     box-sizing: border-box;
     color: var(--rv-ink);
     border-radius: var(--rv-radius-sm);
 }
 
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal)
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal)
     :is(input.text_pole:not([type="checkbox"]), select.text_pole) {
     min-width: 0;
     max-width: 100%;
@@ -212,14 +238,14 @@
     border: 1px solid var(--rv-line);
 }
 
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal)
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal)
     select.text_pole[data-size="xs"] {
     min-height: var(--rv-control-xs);
     padding: var(--rv-space-2xs) var(--rv-space-1);
     font-size: var(--rv-text-xs);
 }
 
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) textarea.text_pole:not([readonly]) {
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) textarea.text_pole:not([readonly]) {
     padding: var(--rv-space-2);
     background: var(--rv-control-bg);
     border: 1px solid var(--rv-line);
@@ -229,6 +255,7 @@
 
 .ravenvault-settings .menu_button,
 .ravenvault-setup-modal .menu_button,
+.ravenvault-changelog-modal .menu_button,
 .ravenvault-modal .menu_button {
     width: auto;
     margin: 0;
@@ -240,13 +267,12 @@
     gap: var(--rv-space-1);
     box-sizing: border-box;
     transition: border-color 120ms cubic-bezier(0.2, 0, 0, 1),
-                color 120ms cubic-bezier(0.2, 0, 0, 1),
                 box-shadow 120ms cubic-bezier(0.2, 0, 0, 1),
                 transform 80ms cubic-bezier(0.2, 0, 0, 1),
                 opacity 120ms ease;
 }
 
-:is(.ravenvault-settings, .ravenvault-setup-modal, .ravenvault-modal)
+:is(.ravenvault-settings, .ravenvault-setup-modal, .ravenvault-changelog-modal, .ravenvault-modal)
     .menu_button:active:not(:disabled, [aria-disabled="true"], .is-disabled) {
     transform: translateY(0.5px);
 }
@@ -254,6 +280,7 @@
 .ravenvault-settings [data-size="xs"],
 .ravenvault-modal [data-size="xs"],
 .ravenvault-setup-modal [data-size="xs"],
+.ravenvault-changelog-modal [data-size="xs"],
 .ravenvault-mini-btn {
     min-height: var(--rv-control-xs);
     padding: var(--rv-space-1) var(--rv-space-2);
@@ -268,7 +295,8 @@
 
 .ravenvault-settings [data-size="sm"],
 .ravenvault-modal [data-size="sm"],
-.ravenvault-setup-modal [data-size="sm"] {
+.ravenvault-setup-modal [data-size="sm"],
+.ravenvault-changelog-modal [data-size="sm"] {
     min-height: var(--rv-control-sm);
     padding: var(--rv-space-1) var(--rv-space-3);
     font-size: var(--rv-text-sm);
@@ -279,6 +307,7 @@
 .ravenvault-settings [data-size="md"],
 .ravenvault-modal [data-size="md"],
 .ravenvault-setup-modal [data-size="md"],
+.ravenvault-changelog-modal [data-size="md"],
 .ravenvault-primary-btn,
 .ravenvault-secondary-btn {
     min-height: var(--rv-control-md);
@@ -292,10 +321,50 @@
     flex: 1 1 auto;
 }
 
+.ravenvault-episodic-card-actions .ravenvault-action-row > .flex1 {
+    flex: 1 1 0;
+}
+
+/* Jakob's Law Icon-Only Square Controls & Compact Save Buttons */
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .menu_button.rv-icon-btn {
+    padding: 0;
+    gap: 0;
+    flex: 0 0 auto;
+    aspect-ratio: 1;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .menu_button.rv-icon-btn[data-size="xs"] {
+    width: var(--rv-control-xs);
+    min-width: var(--rv-control-xs);
+    min-height: var(--rv-control-xs);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .menu_button.rv-icon-btn[data-size="sm"] {
+    width: var(--rv-control-sm);
+    min-width: var(--rv-control-sm);
+    min-height: var(--rv-control-sm);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .menu_button.rv-icon-btn[data-size="md"] {
+    width: var(--rv-control-md);
+    min-width: var(--rv-control-md);
+    min-height: var(--rv-control-md);
+}
+
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .menu_button.rv-compact-save-btn[data-size="sm"] {
+    min-width: var(--rv-control-sm);
+    min-height: var(--rv-control-sm);
+    padding: var(--rv-space-1) var(--rv-space-2);
+    font-size: var(--rv-text-sm);
+    gap: var(--rv-space-1);
+    flex: 0 0 auto;
+}
+
 /* Variants */
 .ravenvault-settings [data-variant="primary"],
 .ravenvault-modal [data-variant="primary"],
 .ravenvault-setup-modal [data-variant="primary"],
+.ravenvault-changelog-modal [data-variant="primary"],
 .ravenvault-primary-btn {
     color: var(--rv-ink);
     background: var(--rv-primary-bg);
@@ -307,6 +376,7 @@
 .ravenvault-settings [data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-modal [data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-setup-modal [data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-changelog-modal [data-variant="primary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-primary-btn:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
     background: var(--rv-primary-hover);
     border-color: var(--rv-accent);
@@ -315,6 +385,7 @@
 .ravenvault-settings [data-variant="secondary"],
 .ravenvault-modal [data-variant="secondary"],
 .ravenvault-setup-modal [data-variant="secondary"],
+.ravenvault-changelog-modal [data-variant="secondary"],
 .ravenvault-secondary-btn {
     color: var(--rv-ink);
     background: var(--rv-control-bg);
@@ -324,13 +395,15 @@
 .ravenvault-settings [data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-modal [data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-setup-modal [data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-changelog-modal [data-variant="secondary"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-secondary-btn:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
     background: var(--rv-control-hover);
 }
 
 .ravenvault-settings [data-variant="ghost"],
 .ravenvault-modal [data-variant="ghost"],
-.ravenvault-setup-modal [data-variant="ghost"] {
+.ravenvault-setup-modal [data-variant="ghost"],
+.ravenvault-changelog-modal [data-variant="ghost"] {
     color: var(--rv-muted);
     background: transparent;
     border-color: transparent;
@@ -338,7 +411,8 @@
 
 .ravenvault-settings [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-modal [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
-.ravenvault-setup-modal [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+.ravenvault-setup-modal [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-changelog-modal [data-variant="ghost"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
     color: var(--rv-ink);
     background: var(--rv-control-bg);
 }
@@ -346,6 +420,7 @@
 .ravenvault-settings [data-variant="destructive"],
 .ravenvault-modal [data-variant="destructive"],
 .ravenvault-setup-modal [data-variant="destructive"],
+.ravenvault-changelog-modal [data-variant="destructive"],
 .ravenvault-danger-btn {
     color: var(--rv-ink);
     background: var(--rv-tone-danger-bg);
@@ -355,13 +430,15 @@
 .ravenvault-settings [data-variant="destructive"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-modal [data-variant="destructive"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-setup-modal [data-variant="destructive"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-changelog-modal [data-variant="destructive"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-danger-btn:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
     background: var(--rv-tone-danger-hover);
 }
 
 .ravenvault-settings [data-variant="ghost"][data-tone="danger"],
 .ravenvault-modal [data-variant="ghost"][data-tone="danger"],
-.ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"] {
+.ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"],
+.ravenvault-changelog-modal [data-variant="ghost"][data-tone="danger"] {
     color: var(--rv-tone-danger);
     background: transparent;
     border-color: var(--rv-tone-danger-border);
@@ -372,7 +449,9 @@
 .ravenvault-modal [data-variant="ghost"][data-tone="danger"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-modal [data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled),
 .ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
-.ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled) {
+.ravenvault-setup-modal [data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-changelog-modal [data-variant="ghost"][data-tone="danger"]:hover:not(:disabled, [aria-disabled="true"], .is-disabled),
+.ravenvault-changelog-modal [data-variant="ghost"][data-tone="danger"]:focus-visible:not(:disabled, [aria-disabled="true"], .is-disabled) {
     color: var(--rv-tone-danger);
     background: var(--rv-tone-danger-bg);
     border-color: var(--rv-tone-danger-border);
@@ -426,16 +505,16 @@
 }
 
 /* Quiet placeholder tone across RavenVault surfaces so empty inputs never read like typed text */
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal) :is(input, textarea)::placeholder {
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) :is(input, textarea)::placeholder {
     color: color-mix(in srgb, var(--rv-ink) 45%, var(--rv-base));
     opacity: 1;
 }
 
 /* Recessed dashed disabled treatment (no grayscale hack) */
-:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal)
+:is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal)
     :is(
         button:disabled,
-        input:disabled,
+        input:disabled:not(.rv-switch),
         select:disabled,
         textarea:disabled,
         .menu_button:disabled,
@@ -476,77 +555,126 @@
 }
 
 /* Pure-CSS Accessible Pill Toggle Switch for Hero Power Controls (role="switch")
-   Explicitly suppresses SillyTavern's global input[type="checkbox"]::before tick,
-   resting outline, transform offset, brightness filter, and grid layout. */
-:is(.ravenvault-settings, .ravenvault-modal) .checkbox_label:has(> input.rv-switch),
+   Visual pill track and thumb live on sibling spans (.rv-switch-track / .rv-switch-thumb)
+   inside an isolated, clipped .rv-switch-wrap so SillyTavern host/theme/Custom-CSS
+   rules targeting input[type="checkbox"] (e.g. border-radius: 50% !important, custom
+   fills, ::before ticks, outlines, transforms) can never distort the switch visually. */
+:is(.ravenvault-settings, .ravenvault-modal) .checkbox_label:has(> .rv-switch-wrap),
 .ravenvault-master-toggle,
 .ravenvault-peer-toggle,
 .ravenvault-modal-enable {
     display: inline-flex;
     align-items: center;
     min-height: var(--rv-control-xs);
+    cursor: pointer;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) .checkbox_label:has(input.rv-switch:disabled) {
+    color: var(--rv-disabled-ink);
+    cursor: not-allowed;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) .rv-switch-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 20px;
+    flex: 0 0 auto;
+    border-radius: var(--rv-radius-pill);
+    overflow: clip;
+    isolation: isolate;
+    cursor: pointer;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) .rv-switch-wrap:has(> input.rv-switch:disabled) {
+    cursor: not-allowed;
 }
 
 :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"] {
     appearance: none;
     -webkit-appearance: none;
-    display: inline-block;
+    display: block;
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
     box-sizing: border-box;
-    position: relative;
-    width: 34px;
-    height: 20px;
-    flex: 0 0 auto;
     margin: 0;
+    padding: 0;
+    border: 0;
     border-radius: var(--rv-radius-pill);
-    border: 1px solid var(--rv-line);
-    background: var(--rv-bg-well);
+    background: transparent;
+    opacity: 0;
+    z-index: 0;
     cursor: pointer;
     filter: none;
     transform: none;
-    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--rv-shadow) 30%, transparent);
-    transition: border-color 140ms ease, box-shadow 140ms ease;
+    outline: none;
+    box-shadow: none;
 }
 
-:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:not(:focus-visible) {
-    outline: none;
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled {
+    cursor: not-allowed;
 }
 
 :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::before,
-:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::before {
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::before,
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::after,
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::after {
     content: none;
     display: none;
 }
 
-:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::after {
-    content: "";
+:is(.ravenvault-settings, .ravenvault-modal) .rv-switch-track {
     position: absolute;
-    top: 2px;
-    left: 2px;
+    inset: 0;
+    z-index: 10;
+    pointer-events: none;
+    display: inline-flex;
+    align-items: center;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    box-sizing: border-box;
+    border-radius: var(--rv-radius-pill);
+    border: 1px solid var(--rv-line);
+    background: var(--rv-switch-bg);
+    box-shadow: inset 0 1px 2px color-mix(in srgb, var(--rv-shadow) 30%, transparent);
+    transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+:is(.ravenvault-settings, .ravenvault-modal) .rv-switch-thumb {
+    display: block;
+    flex: 0 0 auto;
     width: 14px;
     height: 14px;
     border-radius: var(--rv-radius-pill);
     background: var(--rv-muted);
     box-shadow: 0 1px 2px color-mix(in srgb, var(--rv-shadow) 45%, transparent);
+    transform: translateX(2px);
     transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked {
-    background: var(--rv-primary-bg);
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked + .rv-switch-track {
+    background: var(--rv-switch-checked-bg);
     border-color: var(--rv-primary-border);
 }
 
-:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::after {
-    transform: translateX(14px);
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked + .rv-switch-track > .rv-switch-thumb {
+    transform: translateX(16px);
     background: var(--rv-ink);
 }
 
-:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled {
-    background: var(--rv-disabled-bg);
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled + .rv-switch-track,
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked + .rv-switch-track {
+    background: var(--rv-switch-disabled-bg);
     border: 1px dashed var(--rv-disabled-border);
-    cursor: not-allowed;
 }
 
-:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled::after {
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled + .rv-switch-track > .rv-switch-thumb,
+:is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked + .rv-switch-track > .rv-switch-thumb {
     background: var(--rv-disabled-ink);
 }
 
@@ -650,11 +778,75 @@
     gap: var(--rv-space-3);
 }
 
+.ravenvault-onboarding-stepper {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    padding-bottom: var(--rv-space-2);
+    border-bottom: 1px solid var(--rv-line);
+    min-width: 0;
+}
+
+.ravenvault-onboarding-step-done {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--rv-space-1);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    color: var(--rv-tone-ready);
+    padding: 0 var(--rv-space-1);
+    min-height: var(--rv-control-xs);
+}
+
+.ravenvault-onboarding-step-chip {
+    min-height: var(--rv-control-xs);
+    padding: 0 var(--rv-space-2);
+    font-size: var(--rv-text-xs);
+    font-weight: 600;
+    color: var(--rv-muted);
+}
+
+.ravenvault-onboarding-step-chip[data-step-state="done"] {
+    color: var(--rv-tone-ready);
+}
+
+.ravenvault-onboarding-step-chip[data-step-state="active"] {
+    color: var(--rv-tone-accent);
+    background: var(--rv-accent-subtle);
+}
+
 .ravenvault-onboarding-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
     gap: var(--rv-space-2);
     min-width: 0;
+}
+
+.ravenvault-onboarding-title-wrap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.ravenvault-onboarding-rec-badge {
+    flex-shrink: 0;
+}
+
+.ravenvault-onboarding-step-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    border: none;
+    min-width: 0;
+}
+
+.ravenvault-onboarding-step-actions {
+    flex-wrap: wrap;
 }
 
 .ravenvault-onboarding-hero .menu_button {
@@ -764,7 +956,7 @@
     padding: var(--rv-space-2) var(--rv-space-3);
     border: 1px solid var(--rv-line);
     border-radius: var(--rv-radius-sm);
-    background: var(--rv-bg-plane);
+    background: var(--rv-bg-popover);
     color: var(--rv-ink);
     font-size: var(--rv-text-xs);
     font-weight: 400;
@@ -809,6 +1001,7 @@
     font-size: var(--rv-text-sm);
     line-height: 1.35;
     color: var(--rv-muted);
+    overflow-wrap: anywhere;
 }
 
 .ravenvault-hint code {
@@ -818,6 +1011,7 @@
     border-radius: var(--rv-radius-xs);
     background: var(--rv-bg-well);
     color: var(--rv-ink);
+    overflow-wrap: anywhere;
 }
 
 .ravenvault-target-indicator {
@@ -903,7 +1097,8 @@
     font-weight: 500;
 }
 
-#ravenvault_overrides_badge[data-tone="neutral"] {
+#ravenvault_overrides_badge[data-tone="neutral"],
+#ravenvault_episodic_tuning_badge[data-tone="neutral"] {
     border-color: transparent;
     background: transparent;
     color: var(--rv-muted);
@@ -1202,6 +1397,7 @@
     line-height: 1.35;
     color: var(--rv-muted);
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
 }
 
 :is(.ravenvault-status, .ravenvault-modal-status)[data-tone="neutral"] {
@@ -1316,6 +1512,7 @@
 .ravenvault-status-text {
     flex: 1 1 auto;
     min-width: 0;
+    overflow-wrap: anywhere;
     word-break: break-word;
 }
 
@@ -1786,12 +1983,10 @@
     word-break: break-word;
 }
 
-/* Peer 1-Click Utility Strips (Dark-Closed -> Light-Open matching Extensions Drawer) */
-/* Compact De-Stacked World Lore Utility Strip (single bar when closed; expands full width when open) */
+/* Compact Button-Style World Lore Utility Toolbar + Collapsible Full-Width Trays */
 .ravenvault-modal-tools-row {
     display: flex;
-    flex-wrap: wrap;
-    align-items: stretch;
+    flex-direction: column;
     gap: 0;
     padding: 0;
     background: var(--rv-bg-well);
@@ -1802,78 +1997,83 @@
     box-sizing: border-box;
 }
 
-.ravenvault-modal-ingest,
-.ravenvault-modal-compiler {
+.ravenvault-modal-tools-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1);
+    padding: var(--rv-space-1) var(--rv-space-3);
+    border: none;
+    background: transparent;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.ravenvault-modal .ravenvault-modal-tool-btn {
+    color: var(--rv-ink);
+    background: transparent;
+    border-color: transparent;
+    font-weight: 500;
+}
+
+.ravenvault-modal .ravenvault-modal-tool-btn > i {
+    color: var(--rv-muted);
+    font-size: var(--rv-text-xs);
+}
+
+.ravenvault-modal .ravenvault-modal-tool-btn:hover:not(:disabled, [aria-disabled="true"], .is-disabled) {
+    color: var(--rv-ink);
+    background: var(--rv-control-bg);
+    border-color: var(--rv-line-subtle);
+}
+
+.ravenvault-modal .ravenvault-modal-tool-btn[aria-expanded="true"],
+.ravenvault-modal .ravenvault-modal-tool-btn.is-active {
+    color: var(--rv-ink);
+    background: var(--rv-bg-plane);
+    border-color: var(--rv-accent-border);
+    box-shadow: var(--rv-elev-sm);
+    font-weight: 600;
+}
+
+.ravenvault-modal .ravenvault-modal-tool-btn[aria-expanded="true"] > i,
+.ravenvault-modal .ravenvault-modal-tool-btn.is-active > i {
+    color: var(--rv-tone-accent);
+}
+
+.ravenvault-modal-tool-tray {
     max-width: 100%;
     min-width: 0;
     box-sizing: border-box;
     border: none;
-    border-bottom: 1px solid var(--rv-line-subtle);
-    border-radius: 0;
-    background: var(--rv-bg-well);
-    padding: var(--rv-space-1) var(--rv-space-3);
-}
-
-.ravenvault-modal-tools-row > .ravenvault-modal-ingest,
-.ravenvault-modal-tools-row > .ravenvault-modal-compiler {
-    flex: 0 1 auto;
-    border-bottom: none;
-    background: transparent;
-    padding: var(--rv-space-1) var(--rv-space-3);
-}
-
-.ravenvault-modal-ingest[open],
-.ravenvault-modal-compiler[open] {
-    background: var(--rv-bg-plane);
-    padding-bottom: var(--rv-space-2);
-}
-
-.ravenvault-modal-tools-row > .ravenvault-modal-ingest[open],
-.ravenvault-modal-tools-row > .ravenvault-modal-compiler[open] {
-    flex: 1 0 100%;
-    padding: var(--rv-space-1) var(--rv-space-3) var(--rv-space-2);
-    background: var(--rv-bg-plane);
-}
-
-.ravenvault-modal-tools-row > .ravenvault-modal-ingest[open] {
-    border-bottom: 1px solid var(--rv-line-subtle);
-}
-
-.ravenvault-modal-tools-row > .ravenvault-modal-ingest:not([open]) + .ravenvault-modal-compiler[open] {
     border-top: 1px solid var(--rv-line-subtle);
-}
-
-.ravenvault-modal-ingest > .ravenvault-details-summary,
-.ravenvault-modal-compiler > .ravenvault-details-summary {
-    display: inline-flex;
-    flex-wrap: wrap;
-    width: fit-content;
-    max-width: 100%;
-    padding: var(--rv-space-1) var(--rv-space-2) var(--rv-space-1) var(--rv-space-1);
-    font-size: var(--rv-text-sm);
-    color: var(--rv-ink);
-}
-
-.ravenvault-modal-ingest[open] > .ravenvault-details-summary,
-.ravenvault-modal-compiler[open] > .ravenvault-details-summary {
-    border-bottom: none;
-    border-radius: var(--rv-radius-sm);
-    padding-bottom: var(--rv-space-1);
-}
-
-.ravenvault-disclosure-tag {
-    font-size: var(--rv-text-xs);
-    font-weight: 500;
-    color: var(--rv-muted);
-    margin-left: var(--rv-space-1);
+    border-radius: 0;
+    background: var(--rv-bg-plane);
+    padding: var(--rv-space-2) var(--rv-space-3);
 }
 
 .ravenvault-modal-ingest-body {
     display: flex;
     flex-direction: column;
     gap: var(--rv-space-2);
-    padding-top: var(--rv-space-2);
-    padding-bottom: 0;
+    padding: 0;
+    min-width: 0;
+}
+
+.ravenvault-modal-compact-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    padding: 0;
+    min-width: 0;
+}
+
+.ravenvault-modal-compact-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
     min-width: 0;
 }
 
@@ -1902,18 +2102,20 @@
     color: var(--rv-ink);
 }
 
-.ravenvault-modal-compiler > .ravenvault-inline-summary {
-    color: var(--rv-ink);
-}
-
 .ravenvault-modal-compiler-body {
     display: flex;
     flex-direction: column;
     gap: var(--rv-space-2);
-    padding-top: var(--rv-space-2);
-    padding-bottom: var(--rv-space-1);
+    padding: 0;
     min-width: 0;
     max-width: 100%;
+}
+
+.ravenvault-disclosure-tag {
+    font-size: var(--rv-text-xs);
+    font-weight: 500;
+    color: var(--rv-muted);
+    margin-left: var(--rv-space-1);
 }
 
 .ravenvault-modal-compiler-row {
@@ -1960,6 +2162,16 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--rv-space-2);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.ravenvault-memory-mode-group {
+    display: inline-flex;
+    flex: 0 1 auto;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--rv-space-1);
     min-width: 0;
     max-width: 100%;
 }
@@ -2021,7 +2233,8 @@
     flex: 1 1 0;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--rv-space-1) 0;
+    padding: var(--rv-space-1);
+    margin-inline: calc(var(--rv-space-1) * -1);
     border: none;
     background: transparent;
     min-width: 0;
@@ -2161,7 +2374,8 @@
     flex: 1 1 0;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--rv-space-2) 0;
+    padding: var(--rv-space-2) var(--rv-space-2) var(--rv-space-3);
+    margin-inline: calc(var(--rv-space-1) * -1);
     border: none;
     background: transparent;
     min-width: 0;
@@ -2187,6 +2401,11 @@
     min-width: 0;
 }
 
+.ravenvault-memory-fact-label-wrap {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
 .ravenvault-memory-fact-input {
     width: 100%;
     min-height: var(--rv-control-md);
@@ -2207,6 +2426,15 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--rv-space-2);
+}
+
+.ravenvault-memory-field-grid .ravenvault-field-label {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+
+.ravenvault-memory-field-grid .ravenvault-field-control {
+    flex: 1 1 108px;
 }
 
 .ravenvault-memory-known-by-row {
@@ -2291,6 +2519,8 @@
     border: 1px solid var(--rv-tone-danger-border);
     background: var(--rv-tone-danger-bg);
     min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 .ravenvault-confirm-bar[data-tone="warn"] {
@@ -2350,6 +2580,7 @@
     color: var(--rv-ink);
     cursor: pointer;
     min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .ravenvault-confirm-checkbox-label input[type="checkbox"] {
@@ -2363,6 +2594,7 @@
     line-height: 1.35;
     color: var(--rv-muted);
     min-width: 0;
+    overflow-wrap: anywhere;
     word-break: break-word;
 }
 
@@ -2398,7 +2630,7 @@
 }
 
 .ravenvault-inline-confirm-bar .ravenvault-confirm-actions {
-    gap: var(--rv-space-1);
+    gap: var(--rv-space-2);
 }
 
 .ravenvault-inline-confirm-bar .ravenvault-confirm-actions .menu_button {
@@ -2411,6 +2643,7 @@
     color: var(--rv-ink);
     flex: 1 1 240px;
     min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .ravenvault-confirm-actions {
@@ -2704,7 +2937,7 @@
     border-color: transparent;
     background: transparent;
     opacity: 0.72;
-    transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease;
+    transition: opacity 120ms ease, border-color 120ms ease;
 }
 
 .ravenvault-modal .ravenvault-modal-notes-list .ravenvault-note-row .ravenvault-note-pin:is(:disabled, [aria-disabled="true"], .is-disabled) {
@@ -3260,6 +3493,8 @@ mark.rv-match {
     min-height: 0;
     overflow-y: auto;
     gap: var(--rv-space-2);
+    padding: var(--rv-space-1) var(--rv-space-1) var(--rv-space-2);
+    margin-inline: calc(var(--rv-space-1) * -1);
     border: none;
     background: transparent;
     min-width: 0;
@@ -3607,7 +3842,7 @@ mark.rv-match {
     width: 100%;
     min-width: min(560px, 88vw);
     max-width: 640px;
-    padding: var(--rv-space-1) var(--rv-space-2xs);
+    padding: var(--rv-space-1) var(--rv-space-2);
     box-sizing: border-box;
     container-type: inline-size;
 }
@@ -3636,6 +3871,27 @@ mark.rv-match {
     font-weight: 700;
     font-size: var(--rv-text-lg);
     color: var(--rv-ink);
+}
+
+.ravenvault-guided-install {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    border: none;
+    border-bottom: 1px solid var(--rv-line-subtle);
+    padding-bottom: var(--rv-space-3);
+    background: transparent;
+    min-width: 0;
+}
+
+.ravenvault-guided-confirm-slot {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.ravenvault-guided-or {
+    margin-top: var(--rv-space-1);
 }
 
 .ravenvault-walkthrough-steps {
@@ -3712,6 +3968,122 @@ mark.rv-match {
 }
 
 /* ==========================================================================
+   Editorial Changelog Popup (Single Scroller, Descending Versions)
+   ========================================================================== */
+
+.popup:has(.ravenvault-changelog-modal) {
+    width: min(720px, 92dvw);
+    min-height: 0;
+}
+
+.popup:has(.ravenvault-changelog-modal) .popup-body,
+.popup:has(.ravenvault-changelog-modal) .popup-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+}
+
+.ravenvault-changelog-modal {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-3);
+    text-align: left;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 0;
+    flex: 1 1 auto;
+    padding: var(--rv-space-1) var(--rv-space-2xs);
+    box-sizing: border-box;
+    container-type: inline-size;
+}
+
+.ravenvault-changelog-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-changelog-subtitle-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--rv-space-1) var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-ext-link {
+    text-decoration: none;
+}
+
+.ravenvault-changelog-retry-row {
+    display: flex;
+    align-items: center;
+    gap: var(--rv-space-2);
+    min-width: 0;
+}
+
+.ravenvault-changelog-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--rv-space-2);
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: min(68dvh, 580px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: var(--rv-space-3) var(--rv-space-2) var(--rv-space-2) var(--rv-space-1);
+    border: none;
+    border-top: 1px solid var(--rv-line-subtle);
+    border-radius: 0;
+    background: transparent;
+    font-size: var(--rv-text-sm);
+    line-height: 1.55;
+    color: var(--rv-ink);
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rv-line) transparent;
+    box-sizing: border-box;
+}
+
+.ravenvault-changelog-body .ravenvault-changelog-version {
+    margin-top: var(--rv-space-3);
+    padding-bottom: var(--rv-space-1);
+    border-bottom: 1px solid var(--rv-line-subtle);
+    font-size: var(--rv-text-lg);
+    font-variant-numeric: tabular-nums;
+}
+
+.ravenvault-changelog-body .ravenvault-changelog-version:first-child {
+    margin-top: 0;
+}
+
+.ravenvault-changelog-body .ravenvault-changelog-list {
+    gap: var(--rv-space-1);
+}
+
+.ravenvault-changelog-body .ravenvault-changelog-sublist {
+    margin-top: var(--rv-space-1);
+    padding-left: var(--rv-space-4);
+}
+
+.ravenvault-changelog-body .ravenvault-reader-inline-code {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+.ravenvault-changelog-body .ravenvault-changelog-code {
+    max-width: 100%;
+    overflow-x: auto;
+    box-sizing: border-box;
+}
+
+/* ==========================================================================
    Container-Aware Internal Layout Adaptation
    ========================================================================== */
 
@@ -3737,15 +4109,30 @@ mark.rv-match {
         overflow: visible;
     }
 
-    .ravenvault-modal-notes-list,
+    .ravenvault-modal-notes-list {
+        flex: 0 0 auto;
+        max-height: 280px;
+    }
+
     .ravenvault-episodic-list {
         flex: 0 0 auto;
         max-height: 280px;
+        margin-inline: 0;
+        padding: var(--rv-space-1);
     }
 
     .ravenvault-memory-editor-form {
         flex: 0 0 auto;
         overflow: visible;
+        margin-inline: 0;
+        padding: var(--rv-space-2) var(--rv-space-1) var(--rv-space-3);
+    }
+
+    .ravenvault-edit-pane {
+        flex: 0 0 auto;
+        overflow: visible;
+        margin-inline: 0;
+        padding: var(--rv-space-1) 0 var(--rv-space-2);
     }
 
     kbd.rv-kbd {
@@ -3761,8 +4148,13 @@ mark.rv-match {
         width: 100%;
     }
 
-    .ravenvault-memory-mode-wrap {
+    .ravenvault-memory-mode-group {
         flex: 1 1 100%;
+        width: 100%;
+    }
+
+    .ravenvault-memory-mode-wrap {
+        flex: 1 1 auto;
         width: 100%;
         min-width: 0;
         max-width: 100%;
@@ -3827,6 +4219,7 @@ mark.rv-match {
     .ravenvault-drawer-body .menu_button:not(.ravenvault-copy-btn),
     .ravenvault-modal .menu_button:not(.ravenvault-copy-btn),
     .ravenvault-setup-modal .menu_button:not(.ravenvault-copy-btn),
+    .ravenvault-changelog-modal .menu_button:not(.ravenvault-copy-btn),
     .ravenvault-modal-compiler-row label {
         white-space: normal;
     }
@@ -3944,6 +4337,10 @@ mark.rv-match {
         width: min(640px, 96dvw);
     }
 
+    .popup:has(.ravenvault-changelog-modal) {
+        width: min(720px, 96dvw);
+    }
+
     .ravenvault-setup-modal {
         min-width: 0;
         width: 100%;
@@ -3952,7 +4349,8 @@ mark.rv-match {
 
 @media (max-width: 480px) {
     .popup:has(.ravenvault-modal),
-    .popup:has(.ravenvault-setup-modal) {
+    .popup:has(.ravenvault-setup-modal),
+    .popup:has(.ravenvault-changelog-modal) {
         width: 98dvw;
     }
 
@@ -3963,6 +4361,7 @@ mark.rv-match {
 
     .ravenvault-settings .menu_button:not(.ravenvault-copy-btn),
     .ravenvault-setup-modal .menu_button:not(.ravenvault-copy-btn),
+    .ravenvault-changelog-modal .menu_button:not(.ravenvault-copy-btn),
     .ravenvault-modal .menu_button:not(.ravenvault-copy-btn) {
         white-space: normal;
     }
@@ -3970,7 +4369,13 @@ mark.rv-match {
     .ravenvault-settings [data-variant="primary"],
     .ravenvault-modal [data-variant="primary"]:not(.ravenvault-mode-btn),
     .ravenvault-setup-modal [data-variant="primary"],
+    .ravenvault-changelog-modal [data-variant="primary"],
     .ravenvault-primary-btn {
+        min-height: var(--rv-control-touch);
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .menu_button.rv-compact-save-btn[data-size="sm"] {
+        min-width: var(--rv-control-touch);
         min-height: var(--rv-control-touch);
     }
 }
@@ -3985,22 +4390,68 @@ mark.rv-match {
     }
 }
 
+/* ==========================================================================
+   Character Sheet Quick-Toggle Button (#ravenvault_char_toggle_btn)
+   ========================================================================== */
+
+#ravenvault_char_toggle_btn.ravenvault-char-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--rv-control-xs);
+    filter: none;
+    color: var(--rv-muted);
+    background: var(--rv-control-bg);
+    border: 1px solid var(--rv-line);
+    opacity: 0.82;
+    transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+#ravenvault_char_toggle_btn.ravenvault-char-toggle:hover {
+    opacity: 1;
+    color: var(--rv-ink);
+    border-color: var(--rv-accent-border);
+}
+
+#ravenvault_char_toggle_btn.ravenvault-char-toggle[aria-pressed="true"] {
+    opacity: 1;
+    color: var(--rv-tone-accent);
+    background: var(--rv-accent-subtle);
+    border: 1px solid var(--rv-accent-border);
+    box-shadow: var(--rv-elev-sm);
+}
+
+/* 3rd distinct visual state: saved ON for this character, sleeping because global switch is OFF */
+#ravenvault_char_toggle_btn.ravenvault-char-toggle[data-global-paused="true"][aria-pressed="true"] {
+    opacity: 0.92;
+    color: var(--rv-tone-warn);
+    background: var(--rv-tone-warn-bg);
+    border: 1px dashed var(--rv-tone-warn-border);
+    box-shadow: none;
+}
+
+#ravenvault_char_toggle_btn.ravenvault-char-toggle[data-global-paused="true"][aria-pressed="true"]:hover {
+    opacity: 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
+    #ravenvault_char_toggle_btn.ravenvault-char-toggle,
     .ravenvault-wand-badge,
     .ravenvault-details-caret,
     .ravenvault-inline-caret,
     .ravenvault-menu-caret,
     .ravenvault-note-row,
     .ravenvault-modal .ravenvault-note-pin,
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"],
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::after,
+    :is(.ravenvault-settings, .ravenvault-modal) .rv-switch-track,
+    :is(.ravenvault-settings, .ravenvault-modal) .rv-switch-thumb,
     .ravenvault-settings .menu_button,
     .ravenvault-modal .menu_button,
-    .ravenvault-setup-modal .menu_button {
+    .ravenvault-setup-modal .menu_button,
+    .ravenvault-changelog-modal .menu_button {
         transition: none;
     }
 
-    :is(.ravenvault-settings, .ravenvault-setup-modal, .ravenvault-modal)
+    :is(.ravenvault-settings, .ravenvault-setup-modal, .ravenvault-changelog-modal, .ravenvault-modal)
         .menu_button:active:not(:disabled, [aria-disabled="true"], .is-disabled) {
         transform: none;
     }
@@ -4008,7 +4459,8 @@ mark.rv-match {
     .ravenvault-status-strip[data-busy="true"] .ravenvault-status-icon,
     .ravenvault-settings .fa-spin,
     .ravenvault-modal .fa-spin,
-    .ravenvault-setup-modal .fa-spin {
+    .ravenvault-setup-modal .fa-spin,
+    .ravenvault-changelog-modal .fa-spin {
         animation: none;
     }
 }
@@ -4022,6 +4474,7 @@ mark.rv-match {
     .ravenvault-empty-card,
     .ravenvault-modal-notes-list,
     .ravenvault-code-snippet,
+    .ravenvault-changelog-code,
     .ravenvault-confirm-bar,
     .ravenvault-target-indicator,
     .ravenvault-target-banner,
@@ -4036,8 +4489,10 @@ mark.rv-match {
     .ravenvault-autocomplete-listbox,
     .ravenvault-menu-popover,
     .ravenvault-tooltip,
+    .ravenvault-modal .ravenvault-modal-tool-btn,
+    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal) .menu_button.rv-icon-btn,
     kbd.rv-kbd,
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"],
+    :is(.ravenvault-settings, .ravenvault-modal) .rv-switch-track,
     .ravenvault-mode-btn[aria-pressed="true"] {
         border-color: CanvasText;
     }
@@ -4046,27 +4501,31 @@ mark.rv-match {
         opacity: 1;
     }
 
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]::after {
+    :is(.ravenvault-settings, .ravenvault-modal) .rv-switch-track {
+        background: Canvas;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal) .rv-switch-thumb {
         background: CanvasText;
     }
 
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked {
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked + .rv-switch-track {
         background: Highlight;
         border-color: Highlight;
     }
 
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked::after {
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:checked + .rv-switch-track > .rv-switch-thumb {
         background: HighlightText;
     }
 
-    :is(.ravenvault-settings, .ravenvault-modal) :is(.checkbox_label, .ravenvault-modal-enable) input.rv-switch[type="checkbox"]:disabled,
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked {
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled + .rv-switch-track,
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked + .rv-switch-track {
         background: Canvas;
         border-color: GrayText;
     }
 
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled::after,
-    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked::after {
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled + .rv-switch-track > .rv-switch-thumb,
+    :is(.ravenvault-settings, .ravenvault-modal) input.rv-switch[type="checkbox"]:disabled:checked + .rv-switch-track > .rv-switch-thumb {
         background: GrayText;
     }
 
@@ -4090,16 +4549,29 @@ mark.rv-match {
     .ravenvault-episodic-row.is-active,
     .ravenvault-modal .ravenvault-note-pin[aria-pressed="true"],
     .ravenvault-mode-btn[aria-pressed="true"],
+    .ravenvault-modal .ravenvault-modal-tool-btn[aria-expanded="true"],
     .ravenvault-modal .ravenvault-workspace-tab[aria-selected="true"],
     .ravenvault-autocomplete-option.is-active,
-    .ravenvault-autocomplete-option[aria-selected="true"] {
+    .ravenvault-autocomplete-option[aria-selected="true"],
+    #ravenvault_char_toggle_btn.ravenvault-char-toggle[aria-pressed="true"] {
         border-color: Highlight;
         background: Highlight;
         color: HighlightText;
     }
 
-    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, #ravenvault_wand_container)
-        :is(a, button, input, select, textarea, summary, label.menu_button, [role="button"], [tabindex]):focus-visible {
+    #ravenvault_char_toggle_btn.ravenvault-char-toggle {
+        border-color: CanvasText;
+        opacity: 1;
+    }
+
+    #ravenvault_char_toggle_btn.ravenvault-char-toggle[data-global-paused="true"][aria-pressed="true"] {
+        border-style: dashed;
+    }
+
+    :is(.ravenvault-settings, .ravenvault-modal, .ravenvault-setup-modal, .ravenvault-changelog-modal, #ravenvault_wand_container, #ravenvault_char_toggle_btn)
+        :is(a, button, input:not(.rv-switch), select, textarea, summary, label.menu_button, [role="button"], [tabindex]):focus-visible,
+    #ravenvault_char_toggle_btn:focus-visible,
+    :is(.ravenvault-settings, .ravenvault-modal) .rv-switch-wrap:has(> input.rv-switch:focus-visible) {
         outline-color: Highlight;
     }
 }

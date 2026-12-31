@@ -8,100 +8,256 @@
   },
   "files": {
     "install.sh": {
-      "bytes": 1721,
-      "sha256": "1cf3bf9775cb2e4cdbf5417e91d0a172aab2849b399c65bd911d533f9f295aad"
+      "bytes": 1724,
+      "sha256": "2f4bde1c87803aebeb515eb4016941ca58a9dbf8a97b284ab0b183fe4cde4cc5"
     },
     "LICENSE": {
       "bytes": 34523,
       "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
     },
     "README.md": {
-      "bytes": 2545,
-      "sha256": "41ec1f308898f341bf694a0ffa95950b5b9bae97e11d6f01d68125e5639ffd9b"
+      "bytes": 2717,
+      "sha256": "f5ec066e0d6b37a5d033592a963183fb4d41776195ef4c57d995b6a0c5805227"
+    },
+    "server-plugin/context.mjs": {
+      "bytes": 21287,
+      "sha256": "f5ee91711a8b860b9cb8f56c3a512401a6c93d637f01ecdd2381213d6f28e93d"
     },
     "server-plugin/core/db-driver.mjs": {
       "bytes": 672,
       "sha256": "6048f168a479a46aa9ea1a965cd33160eb3554f0e66a24e515e16127d0c86cc7"
     },
     "server-plugin/core/doc-compiler.mjs": {
-      "bytes": 83809,
-      "sha256": "d55e4d81ba5c37676a9b80e1c6f31e00eea87d6d4662b95ce5f5e4576625863f"
+      "bytes": 85579,
+      "sha256": "64b78d2c55179181579fa7dce7f264a08f087a29225713d5a26f2224dd55226d"
     },
     "server-plugin/core/embedder-worker.mjs": {
-      "bytes": 5572,
-      "sha256": "17a4d7b43d5008b1cddef4298c89b41028413b7c16f97f54daab8bf2202ae183"
+      "bytes": 65505,
+      "sha256": "09a6fb541733c4a0da9667aa28f222095cff7bcaae66a93130b1cb5fe418b3ed"
     },
     "server-plugin/core/embedder.mjs": {
-      "bytes": 10923,
-      "sha256": "3fa84182e8b47cc44b7e739a3717ba234373f2c7c8cdf06d368ba6621e9062aa"
+      "bytes": 52259,
+      "sha256": "4d3cead0d964229521217d8c68925ca4435ead2e9db399f04ee797774d5e31d4"
     },
     "server-plugin/core/episodic-extractor.mjs": {
-      "bytes": 220579,
-      "sha256": "bc8760f615c3397f79a41f372d1523dbbb5e6157d2fe69ea5946f2111f1db4df"
+      "bytes": 1265,
+      "sha256": "ecfa448be4ee4267f84c1a5efe5f5aa45d2b3ec27df3571865e74e9a29a32a0e"
+    },
+    "server-plugin/core/episodic-extractor/analytics.mjs": {
+      "bytes": 18048,
+      "sha256": "dee14a669828c860ec134dd160bdec6d5a617f6cbaaa8e39ce0cecf79ea0b4e4"
+    },
+    "server-plugin/core/episodic-extractor/apply.mjs": {
+      "bytes": 75601,
+      "sha256": "44a256390cebe5c9211f97c255cec7267245ac5d271374b319f220793326f720"
+    },
+    "server-plugin/core/episodic-extractor/json-repair.mjs": {
+      "bytes": 28887,
+      "sha256": "138cc12bacf91c4b9cc13862860b40726de5bff302374a27e7cd160e544c86ff"
+    },
+    "server-plugin/core/episodic-extractor/prompts.mjs": {
+      "bytes": 106299,
+      "sha256": "cf583dd5abfa5542a9402541f96d9339a05f2ed8272aa3373bb2f1eb33f5b15e"
+    },
+    "server-plugin/core/episodic-extractor/transport.mjs": {
+      "bytes": 14055,
+      "sha256": "a9ac8b64958007247f17c64c3addaab3f3b74e91e6e506e350e0ed573ae8a015"
+    },
+    "server-plugin/core/episodic-extractor/validator.mjs": {
+      "bytes": 76329,
+      "sha256": "de1832cbd32b4052cf3d53d7117526f151d4df0c3a659629ba85246c7ef141b1"
     },
     "server-plugin/core/episodic-ledger.mjs": {
-      "bytes": 492110,
-      "sha256": "265575ae0ec7d7ac419c30ed38dcf358915cd4cc47636a29f85cfb2feae27f0b"
+      "bytes": 29021,
+      "sha256": "5f957e54c0d81df5c8a4e805b7f6bb858ab7f527b9c1817f5d02d0b397881d79"
+    },
+    "server-plugin/core/episodic-ledger/constants.mjs": {
+      "bytes": 22053,
+      "sha256": "991dffb671cc8adb030ef0027e08844c0dc03de97a5b0c099ccb66a05db834bb"
+    },
+    "server-plugin/core/episodic-ledger/epistemic.mjs": {
+      "bytes": 55897,
+      "sha256": "4482fe6a00052b2f72af7089f9e497e0ada719e9c2d2ffeeb948a705d94d2a9c"
+    },
+    "server-plugin/core/episodic-ledger/lineage.mjs": {
+      "bytes": 108603,
+      "sha256": "1921f0c77aab2958ebd62b44b138e1de61b5edfa6ee5d72c765d339fe0f86f78"
+    },
+    "server-plugin/core/episodic-ledger/mutations.mjs": {
+      "bytes": 70813,
+      "sha256": "0330ffe18a9960b0423697ba33298d1f2995d0022d880274dd388dd205cb7cfc"
+    },
+    "server-plugin/core/episodic-ledger/query.mjs": {
+      "bytes": 212905,
+      "sha256": "4d4b4eeb3d1986bb7bad96ed39b99e4d1c87f856cb9db08dae22821168c75687"
+    },
+    "server-plugin/core/episodic-ledger/schema.mjs": {
+      "bytes": 72393,
+      "sha256": "e796844b22529ea185f05d8344de0fe308a52415fe6561c1c42dbbc8d7d442cd"
+    },
+    "server-plugin/core/lore-compactor.mjs": {
+      "bytes": 24811,
+      "sha256": "eb2f5efcf1356274407b316e58d88d94bef64c65f6894ca869e785e533e2f8ef"
     },
     "server-plugin/core/lorebook-converter.mjs": {
-      "bytes": 28050,
-      "sha256": "72f1058fab4a9d1ff3c68adba55ae7df842ac7b7008d001c98a3ab3ee379fc3f"
+      "bytes": 62355,
+      "sha256": "eee5d66b329455337546ca8fb33fed96f546028ff5911c9f7508e23464d46df1"
     },
     "server-plugin/core/markdown-parser.mjs": {
-      "bytes": 85420,
-      "sha256": "9d931d8ac3060a1d76183a88541ffdfae50716a4e9149dd6c87d2e92921fb857"
+      "bytes": 126002,
+      "sha256": "9e0c4727624c9d730793bd5a9736d690008fde0db40577af03f91ba25f28c999"
     },
     "server-plugin/core/memory-consolidator.mjs": {
-      "bytes": 249683,
-      "sha256": "2b852a2748b799014bc6351ea695b1ca45f365c88209eb75096ad7b7df911389"
+      "bytes": 1090,
+      "sha256": "352451e408f2a3a8c692ba0a0891050886ccfa356c6a43f3a879892d40da5d41"
+    },
+    "server-plugin/core/memory-consolidator/contradictions.mjs": {
+      "bytes": 32807,
+      "sha256": "5574ff5d9bb4622d30780fc831a84db861d30b85b38afd1bb942f73b7ab7e2cc"
+    },
+    "server-plugin/core/memory-consolidator/historical-section.mjs": {
+      "bytes": 11668,
+      "sha256": "5315df12ddce9f37be769979a87fd14ed8b1c555140d812ae5dce3dae63ed8da"
+    },
+    "server-plugin/core/memory-consolidator/markdown-safety.mjs": {
+      "bytes": 110245,
+      "sha256": "e3b3b8c0d9f4e8cfe5514b57b0ef2ac303f6662204587de004b97bce56ffa641"
+    },
+    "server-plugin/core/memory-consolidator/runner.mjs": {
+      "bytes": 56978,
+      "sha256": "1648ad4eae3e323815384dbd42f338f5e75cb7e541bfac317ed0ba7c2f547d99"
+    },
+    "server-plugin/core/memory-consolidator/synthesis.mjs": {
+      "bytes": 41300,
+      "sha256": "a9460d27feaa456477d572c15bd96aaf227b5f2ed4fed9236ea20c169b2cbbcb"
     },
     "server-plugin/core/net-guard.mjs": {
       "bytes": 14139,
       "sha256": "33e71c2dcbdf52b9b36ccadec0bdc409c73ea3980f0e372279c2287efa71d59c"
     },
     "server-plugin/core/runtime.mjs": {
-      "bytes": 13484,
-      "sha256": "8946c41285cb61f4353bb520fa4ec8e105d9e309c47c6bf33181da06c298ccab"
+      "bytes": 13508,
+      "sha256": "30c145b732b1755e2206b385e05869033e69ec65bff2ff3efb4a242fa0add3e5"
     },
     "server-plugin/core/temporal-anchor.mjs": {
       "bytes": 57119,
       "sha256": "1367d5c9d0a91a3c5c740e1196b849815613fdf84a4470e2915366c78aad9d9d"
     },
     "server-plugin/core/transformers-worker.mjs": {
-      "bytes": 7756,
-      "sha256": "9ca1bb0cce6827d8e8370c8ef3bfde041dbf733579a495f3528f6fa6f0bf2bc2"
+      "bytes": 17325,
+      "sha256": "0661704fd94f63c9e78b8bacad1d633643840835f8a176d4630ba600c6494687"
     },
     "server-plugin/core/vault-export.mjs": {
       "bytes": 21737,
       "sha256": "a40ccf11922cb06f6bba9a67b20bb14738b65be962161e36a32d121414d5fbfc"
     },
     "server-plugin/core/vault-index.mjs": {
-      "bytes": 297290,
-      "sha256": "152f3e6f79d7d060127c003e332b3fef7e30d8163f1de0933682f23b3305de62"
+      "bytes": 36237,
+      "sha256": "ed18d0485c578926f56acc6d433c2e00db3623b60cfbe5a97622ca15df0fbd8f"
+    },
+    "server-plugin/core/vault-index/constants.mjs": {
+      "bytes": 39652,
+      "sha256": "6a6897917a3d27d8ff31c93c8b20b31828d3c8447336b7065ec091fc10220c6a"
+    },
+    "server-plugin/core/vault-index/formatting.mjs": {
+      "bytes": 209038,
+      "sha256": "4c194cd407d35f8751f87e078c8f2afa6e889088d24d9321014434073473dc64"
+    },
+    "server-plugin/core/vault-index/retrieval.mjs": {
+      "bytes": 124264,
+      "sha256": "b7810d8a4ccfadc68fc2e5cc7d080998d16d86d3ef1208fca83943b5909dde67"
+    },
+    "server-plugin/core/vault-index/schema.mjs": {
+      "bytes": 16946,
+      "sha256": "e55a153ed56b29f9bcbe86e21f8309dff8b012179c0e8d5bbd60081ee8169d96"
+    },
+    "server-plugin/core/vault-index/sync.mjs": {
+      "bytes": 41049,
+      "sha256": "fe98a159b94e942ff9749beae2fc294846c7e1b3d146eb5405b75c98a01eabec"
+    },
+    "server-plugin/core/vault-index/unified.mjs": {
+      "bytes": 141504,
+      "sha256": "fd4d4ff8bae791040f6deb9ca493c0b2c8874bd1dea2bf8c37fc1011142ea2e1"
+    },
+    "server-plugin/core/wasm/ravenvault-kestrel-core.mjs": {
+      "bytes": 90262,
+      "sha256": "e7caadffed10d57077efe3e979fa86ec9be02ae9c4decf1ae90dec3b29d77dc7"
+    },
+    "server-plugin/core/wasm/ravenvault-kestrel-core.wasm": {
+      "bytes": 2299999,
+      "sha256": "4ef157de7ae7eb9a2f7efd65bdc92e6c71dd8b00fb05c0f4d4c286679ded0a41"
+    },
+    "server-plugin/core/wasm/ravenvault-kestrel-embed.mjs": {
+      "bytes": 26888,
+      "sha256": "9d09564c558cdb7726152e9980352f197e805993e507e7221107cec92c70f710"
     },
     "server-plugin/core/yaml-engine.mjs": {
       "bytes": 1901,
       "sha256": "c38359e76e48281a323bcf6132b910ed86bc5d49f3b66f1b24c487003aa1ac74"
     },
     "server-plugin/index.mjs": {
-      "bytes": 501034,
-      "sha256": "3edbf1562357dde1124521af299f35bbb06da5fe865a2078621afac88a762173"
+      "bytes": 2367,
+      "sha256": "0fe7fa1e4d65c8e54ecc86fb33ef8bf49cbaa09bc300b1cc97fb734a149aa7e1"
+    },
+    "server-plugin/lib/episodic-service.mjs": {
+      "bytes": 87917,
+      "sha256": "aa53ecf48fe8c8703b9c69946e3995e64ce653c1da4ca8ba08bceabf55ea47bb"
+    },
+    "server-plugin/lib/path-guard.mjs": {
+      "bytes": 38104,
+      "sha256": "1be67bc5816c7bded3b327f87db561f55ec7f53cf3b571761847b338b15b5709"
+    },
+    "server-plugin/lib/vault-service.mjs": {
+      "bytes": 54299,
+      "sha256": "4b537c5006138e6f00fd38f7928ce3dc1aa9006bebd3a10672f13b690b2f0793"
     },
     "server-plugin/LICENSE": {
       "bytes": 34523,
       "sha256": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef"
     },
     "server-plugin/package.json": {
-      "bytes": 365,
-      "sha256": "eb5d0ec5e903bcb47dad82842ee0612db23858565e28de4cbc57c103c3545b6f"
+      "bytes": 358,
+      "sha256": "bc558b39a331f97f093ad13bb8ed34c30e6874d5ec50a0b4c857a5ff5c559b9e"
     },
     "server-plugin/README.md": {
-      "bytes": 746,
-      "sha256": "1399189a109f7eff5aaf048295dfc5c9946db5e91c20e5f8c3dab82676f2f525"
+      "bytes": 758,
+      "sha256": "57072fcbab9c473304e6ff9e6fb49d1e613ff1986e42ae5b58e7ecc558c223b8"
+    },
+    "server-plugin/routes/compiler-import.mjs": {
+      "bytes": 52079,
+      "sha256": "84f2479e6840b806489bfba7d9408965fd461910d53eb1b50bcfeaa9a40a1fd0"
+    },
+    "server-plugin/routes/episodic-consolidate.mjs": {
+      "bytes": 68536,
+      "sha256": "e515df99053cf453ccaf819555ab23d52b966bb18f0ef9dfedb04638292cc895"
+    },
+    "server-plugin/routes/episodic-extract.mjs": {
+      "bytes": 137161,
+      "sha256": "81709a7129ee7df7af5140f8ceac740ce00cc3dbbf1c1a07553ca567a898885f"
+    },
+    "server-plugin/routes/episodic-ledger.mjs": {
+      "bytes": 41294,
+      "sha256": "0811c46c4dac9102521d5b1ccb2ecbd0d155b64dc4a74ca15144e8cb06688b45"
+    },
+    "server-plugin/routes/notes.mjs": {
+      "bytes": 52192,
+      "sha256": "58479e5427e705745204d999af702f5d03d679d0f3a370c555c2d8ae401fa149"
+    },
+    "server-plugin/routes/query-agent.mjs": {
+      "bytes": 38581,
+      "sha256": "3cb5e45c21381cd2f8b5e511f8b7529667955d0043fb0dde78c62aefc9c57a41"
+    },
+    "server-plugin/routes/status-vaults.mjs": {
+      "bytes": 40231,
+      "sha256": "d3864edb872c902473975754f279605373a998b0af14a5f71711a353141e1a83"
+    },
+    "ui-extension/CHANGELOG.md": {
+      "bytes": 12944,
+      "sha256": "b839fc9c09a4e0a8ecd8548971bf3661a30924a0d6a2cb7e772ee679d23d00ec"
     },
     "ui-extension/index.js": {
-      "bytes": 739497,
-      "sha256": "ad38aa3b0dd519d2c0c043f00d1178c4d3ad9e77b5c75bbceaee4f6aa76418ca"
+      "bytes": 6394,
+      "sha256": "c9e8e21867ea4dc79bebd2fdb05335c1e5004a1053affc6da66e010caa5f6093"
     },
     "ui-extension/LICENSE": {
       "bytes": 34523,
@@ -112,20 +268,112 @@
       "sha256": "cfab940e4c4b788cb137f7cb38f1adf616e85071eb541e43a289fc0077680959"
     },
     "ui-extension/molecules.js": {
-      "bytes": 318149,
-      "sha256": "0b15dd7658efdd71122689d7cee0b710091ce3665e87e5f9a079382b39af3b7c"
+      "bytes": 1410,
+      "sha256": "3fe94d78ef04762d1235d1c711ecd321d4eaf248007bed9bbea63cdaebc8a61c"
     },
     "ui-extension/README.md": {
-      "bytes": 662,
-      "sha256": "32d40daec79fba8322bf6056d8b0ffc49e4b9543cbae1a2cb5754ac4b7052a42"
+      "bytes": 675,
+      "sha256": "44de3c357e0a98273ffb5cc39d7d00e3b0eaf41f85b1f2ee1a9309576fe70a93"
     },
     "ui-extension/settings.html": {
-      "bytes": 40425,
-      "sha256": "ea5d9bfae986939b973efb9d581c8403233e290c22f75f3d7d862468d0625409"
+      "bytes": 42136,
+      "sha256": "1b8695b43b4c609b0f274b3b0c4c2965731b934452a0975c6a742fd7d559b556"
     },
     "ui-extension/style.css": {
-      "bytes": 108787,
-      "sha256": "ac579a7c4b2797f42e9f627a186920f5765c6a789027c4ec55098304aff05516"
+      "bytes": 123911,
+      "sha256": "d639864773d286235ac1f35b258869ab254e4c65a704c0b824107f6eae62b5f3"
+    },
+    "ui-extension/ui/agent-tools.js": {
+      "bytes": 54499,
+      "sha256": "2f3d8939be3c65b42c22dc3ae4028edc56c2d332c4d0845b5c0d82203e8ca105"
+    },
+    "ui-extension/ui/api-client.js": {
+      "bytes": 9742,
+      "sha256": "167aafdbf926542443261a5f59d3cf8307700867688fecf8641cecfdc71b8bf0"
+    },
+    "ui-extension/ui/atoms.js": {
+      "bytes": 46520,
+      "sha256": "bee1b830076e3c7cb9a98a16cfafb97fdcd492e642a42fbc691ed5fde44e7ad5"
+    },
+    "ui-extension/ui/compiler-controller.js": {
+      "bytes": 37751,
+      "sha256": "7b2483e00f6163bcf0a1fb64d065399b7c69977287b07d251056cf02193e95a8"
+    },
+    "ui-extension/ui/drawer-controller.js": {
+      "bytes": 123159,
+      "sha256": "cc6f3cf7b1a88eb4e698684d5088c6afa88a1f213e9931d1c322af1104c5ac92"
+    },
+    "ui-extension/ui/drawer-molecules.js": {
+      "bytes": 83650,
+      "sha256": "758ee6c5203393d2f6322870984b3569a9743d80fdc724aa129490c34d0f2467"
+    },
+    "ui-extension/ui/drawer-sync.js": {
+      "bytes": 72315,
+      "sha256": "0a62ae84349c97aff3497a2bdbab70323f4e2d78d234819ca08379dc2978b444"
+    },
+    "ui-extension/ui/episodic-controller.js": {
+      "bytes": 100211,
+      "sha256": "8dcc304ac3cc31ea678eadf182bbbe30e89989aa2ac50e97c4472611c710f818"
+    },
+    "ui-extension/ui/episodic-inspector.js": {
+      "bytes": 84989,
+      "sha256": "4e9b7e546cdc5334e6462100936188cf1cd093c729f7c33e0172f732d43fcb8c"
+    },
+    "ui-extension/ui/markdown-client.js": {
+      "bytes": 64256,
+      "sha256": "1a1b3d015c6e2957b6607718ad7dc5b304420e35a68f1ddacc7cbe746623f504"
+    },
+    "ui-extension/ui/modal-browser.js": {
+      "bytes": 92268,
+      "sha256": "a129f2963bdfdc6f25924fb7af12071d928887a2d04d62f59321aeb9ec207db5"
+    },
+    "ui-extension/ui/modal-controller.js": {
+      "bytes": 94834,
+      "sha256": "51023cf84596186c2927a099757eb047d672d2417fbba3035fa2563aa00da69f"
+    },
+    "ui-extension/ui/modal-editor.js": {
+      "bytes": 46404,
+      "sha256": "20a1d61f73c46c89825e59b3d1e36c41e1a86730473dde9107400b7c73ada485"
+    },
+    "ui-extension/ui/modal-episodic.js": {
+      "bytes": 63837,
+      "sha256": "7a2855be7ba8787709d44a38f6fac1aa2fc84458c12ab638a6590f1f23c2dd16"
+    },
+    "ui-extension/ui/plugin-installer.js": {
+      "bytes": 42459,
+      "sha256": "dc5466f54cad2eae6db61303cc06928026ffcb22ba45ad183b747d0872dc70ab"
+    },
+    "ui-extension/ui/rag-interceptor.js": {
+      "bytes": 7947,
+      "sha256": "45901a74063f14cca655b83a21f4f761fcd9ad68e72131d5f587512fd05aa9bf"
+    },
+    "ui-extension/ui/settings-tiers.js": {
+      "bytes": 61161,
+      "sha256": "a33b798bb67e10a8983730f067e6208e828fd365ce0bd8bbd8b356858180f6be"
+    },
+    "ui-extension/ui/slash-commands.js": {
+      "bytes": 52870,
+      "sha256": "a80e6d9e7714fcef10dee85122f74c7a62bed1dd5066b0c01b623ca676f92dcc"
+    },
+    "ui-extension/ui/st-bridge.js": {
+      "bytes": 3227,
+      "sha256": "a0439179ce2e64698a42ff3906cd9d207ccaa68cbd3589c8b494bb2a1e822d53"
+    },
+    "ui-extension/ui/state.js": {
+      "bytes": 23937,
+      "sha256": "08edae16e510480b91c595bc5f74e99027c1535635af4ddd08f8b3491298b00a"
+    },
+    "ui-extension/ui/structured-gen.js": {
+      "bytes": 47424,
+      "sha256": "ace1e48c89e14549897d0b8dd99bf4bab37248aa14a5b60d59845d870cf8fa43"
+    },
+    "ui-extension/ui/text-utils.js": {
+      "bytes": 56919,
+      "sha256": "77a39024b308ad824370b2ae2def4c16e646834e85f0170234fd0b0610bb95e3"
+    },
+    "ui-extension/ui/workbench-molecules.js": {
+      "bytes": 111738,
+      "sha256": "0fd91e6c3e2b2122b3e420cf666cae61558f0778dc6a5867477fde41c94049f4"
     }
   }
 }

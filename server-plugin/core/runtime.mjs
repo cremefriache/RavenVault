@@ -26,6 +26,7 @@ export const RUNTIME_CAPABILITIES = Object.freeze({
     episodicExtractor: true,
     memoryConsolidator: true,
     runtime: RUNTIME_NAME,
+    localKestrel: true,
     localTransformers: true,
     externalVaultPaths: true,
     fsWatch: true,

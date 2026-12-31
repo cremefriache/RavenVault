@@ -6,7 +6,7 @@
   "author": "cremefriache",
   "type": "module",
   "main": "index.mjs",
-  "description": "RavenVault — Self-contained SillyTavern 1.20.1+ Server Plugin for 4NF Markdown Wiki-RAG & Opt-In Branch-Temporal Episodic Memory",
+  "description": "RavenVault — Self-contained SillyTavern 1.20.1+ Server Plugin for 4NF Hybrid RAG & Opt-In Branch-Temporal Episodic Memory",
   "engines": {
     "node": ">=22.5.0"
   }

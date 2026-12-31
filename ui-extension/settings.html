@@ -14,13 +14,16 @@
                 <div id="ravenvault_status_card" class="ravenvault-card ravenvault-status-card">
                     <div class="ravenvault-status-header">
                         <label class="checkbox_label ravenvault-master-toggle" for="ravenvault_enabled" title="Automatically pulls relevant Markdown notes into chat without changing your chat history.">
-                            <input id="ravenvault_enabled" type="checkbox" class="rv-switch" role="switch" />
+                            <span class="rv-switch-wrap">
+                                <input id="ravenvault_enabled" type="checkbox" class="rv-switch" role="switch" />
+                                <span class="rv-switch-track" aria-hidden="true"><span class="rv-switch-thumb"></span></span>
+                            </span>
                             <span>Enable RavenVault</span>
                         </label>
                         <div id="ravenvault_target_indicator" class="ravenvault-target-indicator" data-tone="neutral" role="status" aria-live="polite"><i class="fa-solid fa-circle ravenvault-target-dot" aria-hidden="true"></i><span id="ravenvault_target_indicator_text">Paused</span></div>
                     </div>
                     <small id="ravenvault_status_subtitle" class="ravenvault-hint">
-                        Passive Markdown Wiki-RAG · never alters chat history.
+                        Automatic lore &amp; memory · never edits your chat history.
                     </small>
                     <small id="ravenvault_status_line" class="ravenvault-status ravenvault-status-strip" data-tone="neutral" role="status" aria-live="polite" hidden><i id="ravenvault_status_line_icon" class="fa-solid fa-circle-info ravenvault-status-icon" aria-hidden="true"></i><span id="ravenvault_status_line_text"></span></small>
                 </div>
@@ -58,9 +61,8 @@
                             <i class="fa-solid fa-folder-tree" aria-hidden="true"></i>
                             <span>Open Vault Manager</span>
                         </button>
-                        <button id="ravenvault_sync_btn" type="button" class="menu_button ravenvault-secondary-btn" data-variant="secondary" data-size="md" title="Re-index active vault files now">
+                        <button id="ravenvault_sync_btn" type="button" class="menu_button ravenvault-secondary-btn rv-icon-btn" data-variant="secondary" data-size="md" aria-label="Sync active vault" title="Re-index active vault files now">
                             <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
-                            <span>Sync</span>
                         </button>
                     </div>
 
@@ -121,19 +123,22 @@
                     </div>
                 </div>
 
-                <!-- Peer Card 2: Episodic Chat Memory (auto-hidden when backend lacks episodicLedger capability) -->
+                <!-- Peer Card 2: Chat Memory (auto-hidden when backend lacks episodicLedger capability) -->
                 <div id="ravenvault_episodic_card" class="ravenvault-card ravenvault-peer-card">
                     <div class="ravenvault-peer-card-header">
                         <div class="ravenvault-card-title">
                             <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
-                            <span>Episodic Chat Memory</span>
+                            <span>Chat Memory</span>
                         </div>
                         <div class="ravenvault-toggle-row">
                             <label class="checkbox_label ravenvault-peer-toggle" for="ravenvault_episodic_enabled">
-                                <input id="ravenvault_episodic_enabled" type="checkbox" class="rv-switch" role="switch" />
+                                <span class="rv-switch-wrap">
+                                    <input id="ravenvault_episodic_enabled" type="checkbox" class="rv-switch" role="switch" />
+                                    <span class="rv-switch-track" aria-hidden="true"><span class="rv-switch-thumb"></span></span>
+                                </span>
                                 <span>Enable</span>
                             </label>
-                            <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: tracks scene facts, plot threads, and character beliefs in a separate per-chat ledger with instant swipe rollback and no chat-history edits. Off by default. Because extraction requires strict JSON, smaller or RP-finetuned models can occasionally fail a turn or backfill batch — saved backfill batches stay saved so you can retry or use an instruct model." aria-label="Help: Enable Episodic Chat Memory">
+                            <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: tracks scene facts, plot threads, and character beliefs in a separate per-chat ledger with instant swipe rollback and no chat-history edits. Off by default. Because extraction requires strict JSON, smaller or RP-finetuned models can occasionally fail a turn or scan batch — saved batches stay saved so you can retry or use an instruct model." aria-label="Help: Enable Chat Memory">
                                 <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                             </button>
                         </div>
@@ -145,11 +150,11 @@
                         <div id="ravenvault_episodic_preflight" class="ravenvault-episodic-preflight" hidden>
                             <small id="ravenvault_episodic_preflight_hint" class="ravenvault-episodic-preflight-hint" data-tone="accent" role="status" aria-live="polite"></small>
                             <div class="ravenvault-episodic-preflight-actions">
-                                <button id="ravenvault_backfill_btn" type="button" class="menu_button" data-variant="secondary" data-size="xs" title="Scan earlier chat replies in chronological batches to build episodic memory">
+                                <button id="ravenvault_backfill_btn" type="button" class="menu_button" data-variant="secondary" data-size="xs" title="Scan earlier chat replies in chronological batches to build chat memory">
                                     <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
-                                    <span>Backfill Earlier Messages</span>
+                                    <span>Scan Earlier Messages</span>
                                 </button>
-                                <button id="ravenvault_cancel_backfill_btn" type="button" class="menu_button" data-variant="ghost" data-tone="danger" data-size="xs" title="Cancel the currently running episodic backfill" hidden>
+                                <button id="ravenvault_cancel_backfill_btn" type="button" class="menu_button" data-variant="ghost" data-tone="danger" data-size="xs" title="Cancel the currently running message scan" hidden>
                                     <i class="fa-solid fa-stop" aria-hidden="true"></i>
                                     <span>Cancel</span>
                                 </button>
@@ -157,11 +162,11 @@
                         </div>
                         <div id="ravenvault_drawer_backfill_confirm" hidden></div>
                         <div class="ravenvault-action-row">
-                            <button id="ravenvault_episodic_inspect_btn" type="button" class="menu_button flex1 textAlignCenter" data-variant="secondary" data-size="sm" title="Open Vault Manager and inspect this chat's episodic timeline">
+                            <button id="ravenvault_episodic_inspect_btn" type="button" class="menu_button flex1 textAlignCenter" data-variant="primary" data-size="sm" title="Open Vault Manager and inspect this chat's memory timeline">
                                 <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
                                 <span>Inspect Timeline</span>
                             </button>
-                            <button id="ravenvault_consolidate_btn" type="button" class="menu_button flex1 textAlignCenter" data-variant="secondary" data-size="sm" title="Prune contradictions in this chat's episodic ledger (leaves Markdown vaults read-only)">
+                            <button id="ravenvault_consolidate_btn" type="button" class="menu_button flex1 textAlignCenter" data-variant="secondary" data-size="sm" title="Clean up duplicate or outdated memories in this chat (never edits your note files)">
                                 <i class="fa-solid fa-moon" aria-hidden="true"></i>
                                 <span>Run Memory Sleep</span>
                             </button>
@@ -172,6 +177,54 @@
                         </div>
                         <div id="ravenvault_drawer_episodic_activity" hidden></div>
                     </div>
+                    <details id="ravenvault_episodic_box" class="ravenvault-inline-details" hidden>
+                        <summary id="ravenvault_episodic_tuning_summary" class="ravenvault-inline-summary">
+                            <i class="fa-solid fa-chevron-right ravenvault-inline-caret" aria-hidden="true"></i>
+                            <span>Memory Tuning</span>
+                            <span id="ravenvault_episodic_tuning_badge" class="rv-badge" data-tone="neutral">Defaults</span>
+                        </summary>
+                        <div class="ravenvault-inline-details-body">
+                            <div class="ravenvault-field-row rv-field">
+                                <span class="ravenvault-field-label ravenvault-label-with-tip">
+                                    <label for="ravenvault_episodic_window">Context Window (turns):</label>
+                                    <button type="button" class="ravenvault-info-tip" data-tooltip="How many recent chat turns provide context when saving memories after each reply (2-12, default 6)." aria-label="Help: Context Window">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <input id="ravenvault_episodic_window" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="2" max="12" step="1" />
+                            </div>
+
+                            <div class="ravenvault-field-row rv-field">
+                                <span class="ravenvault-field-label ravenvault-label-with-tip">
+                                    <label for="ravenvault_episodic_extract_interval">Extract Every N Turns:</label>
+                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Batch background memory extraction every N assistant replies (1-8, default 1 = every turn; 3-4 cuts background token usage ~70% on long campaigns while flushing automatically before Memory Sleep)." aria-label="Help: Extract Every N Turns">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <input id="ravenvault_episodic_extract_interval" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="1" max="8" step="1" />
+                            </div>
+
+                            <div class="ravenvault-field-row rv-field">
+                                <span class="ravenvault-field-label ravenvault-label-with-tip">
+                                    <label for="ravenvault_episodic_budget_pct">Chat Memory Share (%):</label>
+                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Share of your Max Lore Budget reserved for active chat memory (15%-50%, default 35%). Unused tokens return to static vault lore." aria-label="Help: Chat Memory Share">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <input id="ravenvault_episodic_budget_pct" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="15" max="50" step="5" />
+                            </div>
+
+                            <div class="ravenvault-field-row rv-field">
+                                <span class="ravenvault-field-label ravenvault-label-with-tip">
+                                    <label for="ravenvault_episodic_auto_sleep_turns">Auto-Clean Memories (every N turns):</label>
+                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: automatically runs simple Memory Sleep cleanup (no extra AI calls) every N extracted turns to remove duplicate or outdated facts in this chat. Never edits your note files. Set to 0 for manual only (default)." aria-label="Help: Auto-Clean Memories">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <input id="ravenvault_episodic_auto_sleep_turns" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="0" max="200" step="1" />
+                            </div>
+                        </div>
+                    </details>
                 </div>
 
                 <!-- Chunk 3: Import & Add Lore (Elevated outside Advanced; slots hydrated by molecules.js) -->
@@ -255,9 +308,9 @@
                         <div class="ravenvault-toggle-row">
                             <label class="checkbox_label" for="ravenvault_expand_hops">
                                 <input id="ravenvault_expand_hops" type="checkbox" />
-                                <span>Include linked [[wikilink]] notes</span>
+                                <span>Include linked notes</span>
                             </label>
-                            <button type="button" class="ravenvault-info-tip" data-tooltip="Adds brief summaries of connected pages linked via [[wikilinks]] inside matched notes." aria-label="Help: Include linked [[wikilink]] notes">
+                            <button type="button" class="ravenvault-info-tip" data-tooltip="Adds brief summaries of connected pages linked via [[wikilinks]] inside matched notes." aria-label="Help: Include linked notes">
                                 <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                             </button>
                         </div>
@@ -275,64 +328,19 @@
                         <div class="ravenvault-toggle-row">
                             <label class="checkbox_label" for="ravenvault_agent_tools">
                                 <input id="ravenvault_agent_tools" type="checkbox" />
-                                <span>Allow AI tool lookups (Multi-hop Function Calling)</span>
+                                <span>Let AI search your vault on its own (requires Chat Completion &amp; tool-calling model)</span>
                             </label>
-                            <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: registers read-only SillyTavern function tools (vault_search, vault_read_page, vault_neighbors) for multi-hop lore lookups when tool calling is enabled. Off by default." aria-label="Help: Allow AI tool lookups">
+                            <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: requires Chat Completion with SillyTavern's function_calling enabled and a model that supports tool/function calling. Registers read-only tools (vault_search, vault_read_page, vault_neighbors, plus vault_episodic_search and vault_episodic_read_turn when Chat Memory is on). Off by default." aria-label="Help: Let AI search your vault on its own">
                                 <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                             </button>
-                        </div>
-
-                        <div id="ravenvault_episodic_box" class="ravenvault-subpanel flex-container flexFlowColumn gap5px" hidden>
-                            <div class="rv-section-header">
-                                <div class="ravenvault-card-title">Episodic Memory Tuning</div>
-                            </div>
-                            <div class="ravenvault-field-row rv-field">
-                                <span class="ravenvault-field-label ravenvault-label-with-tip">
-                                    <label for="ravenvault_episodic_window">Extraction Window (turns):</label>
-                                    <button type="button" class="ravenvault-info-tip" data-tooltip="How many recent chat turns provide context when extracting episodic facts after each reply (2-12, default 6)." aria-label="Help: Extraction Window">
-                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                                    </button>
-                                </span>
-                                <input id="ravenvault_episodic_window" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="2" max="12" step="1" />
-                            </div>
-
-                            <div class="ravenvault-field-row rv-field">
-                                <span class="ravenvault-field-label ravenvault-label-with-tip">
-                                    <label for="ravenvault_episodic_extract_interval">Extract Every N Turns:</label>
-                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Batch background episodic extraction every N assistant replies (1-8, default 1 = every turn; 3-4 cuts background token usage ~70% on long campaigns while flushing automatically before Memory Sleep)." aria-label="Help: Extract Every N Turns">
-                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                                    </button>
-                                </span>
-                                <input id="ravenvault_episodic_extract_interval" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="1" max="8" step="1" />
-                            </div>
-
-                            <div class="ravenvault-field-row rv-field">
-                                <span class="ravenvault-field-label ravenvault-label-with-tip">
-                                    <label for="ravenvault_episodic_budget_pct">Episodic Budget Share (%):</label>
-                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Share of your Max Lore Budget reserved for active episodic memory (15%-50%, default 35%). Unused tokens return to static vault lore." aria-label="Help: Episodic Budget Share">
-                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                                    </button>
-                                </span>
-                                <input id="ravenvault_episodic_budget_pct" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="15" max="50" step="5" />
-                            </div>
-
-                            <div class="ravenvault-field-row rv-field">
-                                <span class="ravenvault-field-label ravenvault-label-with-tip">
-                                    <label for="ravenvault_episodic_auto_sleep_turns">Auto Memory Sleep (every N turns):</label>
-                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: automatically runs deterministic Memory Sleep (no extra AI calls) every N extracted turns to prune contradictions in this chat's ledger. Leaves Markdown vaults read-only. Set to 0 for manual only (default)." aria-label="Help: Auto Memory Sleep">
-                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
-                                    </button>
-                                </span>
-                                <input id="ravenvault_episodic_auto_sleep_turns" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="0" max="200" step="1" />
-                            </div>
                         </div>
 
                         <div class="ravenvault-toggle-row">
                             <label class="checkbox_label" for="ravenvault_world_director">
                                 <input id="ravenvault_world_director" type="checkbox" />
-                                <span>Enable World Director Hooks</span>
+                                <span>Occasional Story Hooks</span>
                             </label>
-                            <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: surfaces at most one connected dormant situation or event note as an optional scene hook during quiet turns, rotating past events already recorded in episodic memory. Off by default." aria-label="Help: Enable World Director Hooks">
+                            <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: surfaces at most one connected dormant situation or event note as an optional scene hook during quiet turns, rotating past events already recorded in chat memory. Off by default." aria-label="Help: Occasional Story Hooks">
                                 <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                             </button>
                         </div>
@@ -346,19 +354,19 @@
                         <span>Advanced: Engine &amp; Prompt</span>
                     </summary>
                     <div class="ravenvault-advanced-body">
-                        <!-- Sub-group A: Semantic Search Engine -->
+                        <!-- Sub-group A: Search Engine -->
                         <div class="ravenvault-subsection">
                             <div class="rv-section-header">
                                 <div class="ravenvault-label-with-tip">
-                                    <label for="ravenvault_embedder_mode" class="ravenvault-card-title">Semantic Search Engine</label>
-                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Choose between built-in local CPU embeddings (all-mpnet-base-v2, 0 VRAM), instant keyword-only SQLite search, or an OpenAI/Ollama /v1/embeddings API." aria-label="Help: Semantic Search Engine">
+                                    <label for="ravenvault_embedder_mode" class="ravenvault-card-title">Search Engine</label>
+                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Choose between built-in Kestrel local WASM embeddings (harrier-oss-v1-270m, 0 VRAM), instant keyword-only SQLite search, or an OpenAI/Ollama /v1/embeddings API." aria-label="Help: Search Engine">
                                         <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
                                     </button>
                                 </div>
                             </div>
                             <span class="ravenvault-select-wrap">
                                 <select id="ravenvault_embedder_mode" class="text_pole ravenvault-select-native">
-                                    <option value="transformers">Built-in Local Search (0 VRAM)</option>
+                                    <option value="kestrel">Built-in Smart Search (0 VRAM)</option>
                                     <option value="lexical">Keyword Only (Instant, No Model)</option>
                                     <option value="openai">External Embeddings API (OpenAI / Ollama)</option>
                                 </select>
@@ -389,7 +397,7 @@
                                 <div class="flex-container gap5px">
                                     <button id="ravenvault_test_embedder_btn" type="button" class="menu_button flex1 textAlignCenter" data-variant="secondary" data-size="sm">
                                         <i class="fa-solid fa-plug-circle-check" aria-hidden="true"></i>
-                                        <span>Test Embedder</span>
+                                        <span>Test Search</span>
                                     </button>
                                 </div>
                             </div>
@@ -418,7 +426,7 @@
                             </div>
 
                             <small id="ravenvault_kv_warning" class="ravenvault-kv-warning" data-tone="warn" hidden>
-                                Heads up: placing dynamic lore Before/After Main Prompt shifts the prefix and invalidates prompt KV-caching across turns.
+                                Heads up: placing lore Before/After Main Prompt can make replies slower to start (breaks prompt caching across turns).
                             </small>
 
                             <div class="ravenvault-field-row rv-field">
@@ -476,6 +484,14 @@
                                 <i class="fa-solid fa-copy" aria-hidden="true"></i>
                                 <span>Copy Diagnostics</span>
                             </button>
+                            <button type="button" id="ravenvault_changelog_btn" class="menu_button ravenvault-btn-sm" data-variant="secondary" data-size="sm" title="View RavenVault release notes and recent changes">
+                                <i class="fa-solid fa-scroll" aria-hidden="true"></i>
+                                <span>Changelog</span>
+                            </button>
+                            <a id="ravenvault_report_issue_link" class="menu_button ravenvault-btn-sm ravenvault-ext-link" data-variant="ghost" data-size="sm" href="https://github.com/cremefriache/RavenVault/issues/new/choose" target="_blank" rel="noopener noreferrer" title="Open a bug report or feature request on GitHub (opens in a new tab)">
+                                <i class="fa-solid fa-bug" aria-hidden="true"></i>
+                                <span>Report Issue</span>
+                            </a>
                         </div>
                     </div>
                 </details>

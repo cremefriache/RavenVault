@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 1 ]; then
-  echo "Usage: ./dist/install.sh /path/to/SillyTavern [--user default-user]" >&2
+  echo "Usage: bash dist/install.sh /path/to/SillyTavern [--user default-user]" >&2
   exit 1
 fi
 

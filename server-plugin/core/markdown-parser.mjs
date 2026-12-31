@@ -782,19 +782,320 @@ export function fallbackStringifyYaml(obj) {
     return lines.join('\n');
 }
 
-const CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+/**
+ * Unicode scripts written without inter-word spaces (logographic, syllabic, and Southeast Asian
+ * abugidas). Used as an O(1) fast-path gate so English and other spaced scripts incur zero
+ * FTS5 segmentation overhead or index bloat.
+ */
+export const UNSPACED_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}\p{Script=Tai_Le}\p{Script=New_Tai_Lue}\p{Script=Tai_Tham}\p{Script=Tai_Viet}]/u;
+
+/**
+ * Unspaced scripts plus Hangul (agglutinative particles & 2-syllable names) for Gazetteer,
+ * token estimation, implicit headings, and lorebook key matching.
+ */
+export const UNSPACED_OR_CJK_SCRIPT_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}\p{Script=Tai_Le}\p{Script=New_Tai_Lue}\p{Script=Tai_Tham}\p{Script=Tai_Viet}]/u;
+
+const UNSPACED_OR_CJK_GLOBAL_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}\p{Script=Tai_Le}\p{Script=New_Tai_Lue}\p{Script=Tai_Tham}\p{Script=Tai_Viet}]/gu;
+
+const UNSPACED_HAN_RE = /\p{Script=Han}/u;
+const UNSPACED_KATA_RE = /\p{Script=Katakana}/u;
+const UNSPACED_HIRA_RE = /\p{Script=Hiragana}/u;
+const UNSPACED_ABUGIDA_SCRIPT_RE = /[\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}\p{Script=Tai_Le}\p{Script=New_Tai_Lue}\p{Script=Tai_Tham}\p{Script=Tai_Viet}]/u;
+const UNSPACED_LETTER_RE = /\p{L}/u;
+const UNSPACED_ALNUM_RE = /[\p{L}\p{N}]/u;
+const UNSPACED_MARK_RE = /\p{M}/u;
+
+/**
+ * Pure deterministic, zero-dependency, cross-runtime Unicode-property segmentation for unspaced
+ * scripts (`Han`, `Hiragana`, `Katakana`, `Thai`, `Lao`, `Khmer`, `Myanmar`, `Tibetan`, `Tai_*`)
+ * and mixed Latin/digit/unspaced spans (`Goetia26B制御盤`, `第3章`, `Kestrel量子コア`, `V2.0`).
+ *
+ * Returns exact UTF-16 `[start, end)` offsets in NFC text so downstream span scheduling never
+ * double-counts overlapping n-grams. O(1) fast-path returns `[]` for all spaced-only scripts.
+ *
+ * @param {string} text
+ * @returns {Array<{ token: string, script: 'han'|'kata'|'hira'|'abugida'|'mixed_spaced'|'han_num_bridge', start: number, end: number, isUnspacedNgram: boolean }>}
+ */
+export function extractUnspacedFtsTokens(text) {
+    const nfc = String(text ?? '').normalize('NFC');
+    if (!nfc || !UNSPACED_SCRIPT_RE.test(nfc)) return [];
+
+    // Pass 1: Partition NFC text into maximal contiguous script runs with exact UTF-16 spans.
+    const runs = [];
+    let current = null;
+    const pushRun = () => {
+        if (current) {
+            runs.push(current);
+            current = null;
+        }
+    };
+
+    let offset = 0;
+    while (offset < nfc.length) {
+        const cp = nfc.codePointAt(offset);
+        const ch = String.fromCodePoint(cp);
+        const nextOffset = offset + ch.length;
+
+        // Iteration / prolonged-sound marks attach to their owning preceding run.
+        if (ch === '\u30FC') { // ー
+            if (current && (current.type === 'kata' || current.type === 'hira')) {
+                current.items.push({ ch, start: offset, end: nextOffset, isMark: false });
+                current.end = nextOffset;
+            } else {
+                pushRun();
+            }
+            offset = nextOffset;
+            continue;
+        }
+        if (ch === '\u3005') { // 々
+            if (current && current.type === 'han') {
+                current.items.push({ ch, start: offset, end: nextOffset, isMark: false });
+                current.end = nextOffset;
+            } else {
+                pushRun();
+            }
+            offset = nextOffset;
+            continue;
+        }
+        if (ch === '\u309D' || ch === '\u309E') { // ゝ / ゞ
+            if (current && current.type === 'hira') {
+                current.items.push({ ch, start: offset, end: nextOffset, isMark: false });
+                current.end = nextOffset;
+            } else {
+                pushRun();
+            }
+            offset = nextOffset;
+            continue;
+        }
+        if (ch === '\u30FD' || ch === '\u30FE') { // ヽ / ヾ
+            if (current && current.type === 'kata') {
+                current.items.push({ ch, start: offset, end: nextOffset, isMark: false });
+                current.end = nextOffset;
+            } else {
+                pushRun();
+            }
+            offset = nextOffset;
+            continue;
+        }
+
+        // Combining marks attach to preceding abugida/spaced runs, or extend han/kata/hira runs
+        // (e.g. Ideographic Variation Selector `葛\u{E0100}飾` or combining kana `あ\u3099`)
+        // without pushing the mark into emitted n-grams and without splitting the run.
+        if (UNSPACED_MARK_RE.test(ch)) {
+            if (current && (current.type === 'abugida' || current.type === 'spaced')) {
+                current.items.push({ ch, start: offset, end: nextOffset, isMark: true });
+                current.end = nextOffset;
+            } else if (current && (current.type === 'han' || current.type === 'kata' || current.type === 'hira')) {
+                if (current.items.length > 0) {
+                    current.items[current.items.length - 1].end = nextOffset;
+                }
+                current.end = nextOffset;
+            } else {
+                pushRun();
+            }
+            offset = nextOffset;
+            continue;
+        }
+
+        let cls = 'sep';
+        if (UNSPACED_HAN_RE.test(ch)) {
+            cls = 'han';
+        } else if (UNSPACED_KATA_RE.test(ch)) {
+            cls = 'kata';
+        } else if (UNSPACED_HIRA_RE.test(ch)) {
+            cls = 'hira';
+        } else if (UNSPACED_ABUGIDA_SCRIPT_RE.test(ch)) {
+            // Require `\p{L}` for abugida base letters; script punctuation (`་`/`།`/`។`/`။`)
+            // and abugida digits act as separators.
+            cls = UNSPACED_LETTER_RE.test(ch) ? 'abugida' : 'sep';
+        } else if (UNSPACED_ALNUM_RE.test(ch)) {
+            cls = 'spaced';
+        }
+
+        if (cls === 'sep') {
+            pushRun();
+        } else if (current && current.type === cls && current.end === offset) {
+            current.items.push({ ch, start: offset, end: nextOffset, isMark: false });
+            current.end = nextOffset;
+        } else {
+            pushRun();
+            current = {
+                type: cls,
+                items: [{ ch, start: offset, end: nextOffset, isMark: false }],
+                start: offset,
+                end: nextOffset,
+            };
+        }
+
+        offset = nextOffset;
+    }
+    pushRun();
+
+    const isUnspacedType = t => t === 'han' || t === 'kata' || t === 'hira' || t === 'abugida';
+    const tokens = [];
+
+    // Pass 2: Emit script-aware n-grams, mixed-script spaced spans, and Han+Digit+Han bridges.
+    for (let r = 0; r < runs.length; r++) {
+        const run = runs[r];
+        const prev = r > 0 ? runs[r - 1] : null;
+        const next = r + 1 < runs.length ? runs[r + 1] : null;
+
+        if (run.type === 'han') {
+            if (run.items.length === 1) {
+                tokens.push({
+                    token: run.items[0].ch,
+                    script: 'han',
+                    start: run.start,
+                    end: run.end,
+                    isUnspacedNgram: true,
+                });
+            } else {
+                for (let i = 0; i <= run.items.length - 2; i++) {
+                    tokens.push({
+                        token: run.items[i].ch + run.items[i + 1].ch,
+                        script: 'han',
+                        start: run.items[i].start,
+                        end: run.items[i + 1].end,
+                        isUnspacedNgram: true,
+                    });
+                }
+            }
+        } else if (run.type === 'kata') {
+            if (run.items.length >= 2) {
+                for (let i = 0; i <= run.items.length - 2; i++) {
+                    tokens.push({
+                        token: run.items[i].ch + run.items[i + 1].ch,
+                        script: 'kata',
+                        start: run.items[i].start,
+                        end: run.items[i + 1].end,
+                        isUnspacedNgram: true,
+                    });
+                }
+            }
+        } else if (run.type === 'hira') {
+            if (run.items.length >= 3) {
+                for (let i = 0; i <= run.items.length - 3; i++) {
+                    tokens.push({
+                        token: run.items[i].ch + run.items[i + 1].ch + run.items[i + 2].ch,
+                        script: 'hira',
+                        start: run.items[i].start,
+                        end: run.items[i + 2].end,
+                        isUnspacedNgram: true,
+                    });
+                }
+            }
+        } else if (run.type === 'abugida') {
+            // Group each base `\p{L}` letter with any trailing `\p{M}` marks for exact UTF-16 spans,
+            // while stripping `\p{M}` from the emitted token so SQLite `unicode61` never splits it.
+            const clusters = [];
+            for (const item of run.items) {
+                if (item.isMark) {
+                    if (clusters.length > 0) {
+                        clusters[clusters.length - 1].end = item.end;
+                    }
+                } else {
+                    clusters.push({ baseCh: item.ch, start: item.start, end: item.end });
+                }
+            }
+            if (clusters.length >= 3) {
+                for (let i = 0; i <= clusters.length - 3; i++) {
+                    tokens.push({
+                        token: clusters[i].baseCh + clusters[i + 1].baseCh + clusters[i + 2].baseCh,
+                        script: 'abugida',
+                        start: clusters[i].start,
+                        end: clusters[i + 2].end,
+                        isUnspacedNgram: true,
+                    });
+                }
+            } else if (clusters.length === 2) {
+                tokens.push({
+                    token: clusters[0].baseCh + clusters[1].baseCh,
+                    script: 'abugida',
+                    start: clusters[0].start,
+                    end: clusters[1].end,
+                    isUnspacedNgram: true,
+                });
+            }
+        } else if (run.type === 'spaced') {
+            const rawSpaced = run.items.map(it => it.ch).join('');
+            const adjPrevUnspaced = Boolean(prev && prev.end === run.start && isUnspacedType(prev.type));
+            const adjNextUnspaced = Boolean(next && run.end === next.start && isUnspacedType(next.type));
+
+            // Han + Digit+ + Han composite bridge (e.g. `第3章`, `第12回`).
+            if (
+                prev && next
+                && prev.type === 'han' && next.type === 'han'
+                && prev.end === run.start && run.end === next.start
+                && /^\d+$/.test(rawSpaced)
+            ) {
+                const prevHan = prev.items[prev.items.length - 1];
+                const nextHan = next.items[0];
+                tokens.push({
+                    token: prevHan.ch + rawSpaced + nextHan.ch,
+                    script: 'han_num_bridge',
+                    start: prevHan.start,
+                    end: nextHan.end,
+                    isUnspacedNgram: false,
+                });
+            }
+
+            if ((adjPrevUnspaced || adjNextUnspaced) && rawSpaced.length >= 2) {
+                tokens.push({
+                    token: rawSpaced.toLowerCase(),
+                    script: 'mixed_spaced',
+                    start: run.start,
+                    end: run.end,
+                    isUnspacedNgram: false,
+                });
+            }
+        }
+    }
+
+    return tokens;
+}
+
+/**
+ * Augments an FTS5 text column with deterministic unspaced-script tokens ONLY when the text
+ * contains unspaced-script characters. Returns spaced-only text verbatim (`0%` index bloat)
+ * and deduplicates against raw standalone `unicode61` tokens so term frequency is never inflated.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+export function augmentTextForFts5(text) {
+    const str = String(text ?? '');
+    if (!str || !UNSPACED_SCRIPT_RE.test(str)) return str;
+
+    const nfc = str.normalize('NFC');
+    const rawStandalone = new Set(
+        (nfc.match(/[\p{L}\p{N}]+/gu) ?? []).map(t => t.toLowerCase()),
+    );
+    const extracted = extractUnspacedFtsTokens(nfc);
+    if (extracted.length === 0) return str;
+
+    const seen = new Set();
+    const extras = [];
+    for (const entry of extracted) {
+        const tok = entry.token;
+        if (!tok || rawStandalone.has(tok) || seen.has(tok)) continue;
+        seen.add(tok);
+        extras.push(tok);
+    }
+    if (extras.length === 0) return str;
+    return `${str} ${extras.join(' ')}`;
+}
 
 /**
  * Estimates token count conservatively (~3.8 chars/token blended with word count,
- * plus 1.5 tokens/char for CJK/Kana/Hangul) without requiring synchronous WASM tiktoken.
+ * plus 1.5 tokens/char for unspaced/CJK/Kana/Hangul scripts) without requiring synchronous WASM tiktoken.
  */
 export function estimateTokens(text) {
     const str = String(text ?? '').trim();
     if (!str) return 0;
-    const cjkMatches = str.match(CJK_SCRIPT_RE);
+    const cjkMatches = str.match(UNSPACED_OR_CJK_GLOBAL_RE);
     const cjkCount = cjkMatches ? cjkMatches.length : 0;
     const cjkTokens = Math.ceil(cjkCount * 1.5);
-    const nonCjkText = cjkCount > 0 ? str.replace(CJK_SCRIPT_RE, '').trim() : str;
+    const nonCjkText = cjkCount > 0 ? str.replace(UNSPACED_OR_CJK_GLOBAL_RE, '').trim() : str;
     if (!nonCjkText) return cjkTokens;
     const charEstimate = Math.ceil(nonCjkText.length / 3.8);
     const words = nonCjkText.split(/\s+/).length;
@@ -878,6 +1179,11 @@ export function normalizeLookupKey(raw) {
         .toLowerCase();
 }
 
+const VARIATION_SELECTOR_RE = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]+/gu;
+const VARIATION_SELECTOR_TEST_RE = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+const ORPHAN_COMBINING_MARK_RE = /(^|[^\p{L}\p{N}\p{M}])\p{M}+/gu;
+const ORPHAN_COMBINING_MARK_TEST_RE = /(?:^|[^\p{L}\p{N}\p{M}])\p{M}/u;
+
 export function slugifyId(raw) {
     const normalized = String(raw ?? '').normalize('NFC').trim();
     const cleaned = normalized
@@ -885,10 +1191,20 @@ export function slugifyId(raw) {
         .replace(/\.md$/i, '')
         .toLowerCase();
     const slug = cleaned
-        .replace(/[^\p{L}\p{N}/_-]+/gu, '-')
+        .replace(VARIATION_SELECTOR_RE, '')
+        .replace(/[^\p{L}\p{M}\p{N}/_-]+/gu, '-')
+        .replace(ORPHAN_COMBINING_MARK_RE, '$1')
         .replace(/-+/g, '-')
         .replace(/^[-/]+|[-/]+$/g, '');
-    const strippedNonAscii = /[^\x00-\x7F]/.test(cleaned.replace(/[\p{L}\p{N}/_-]+/gu, ''));
+    const strippedNonAscii =
+        VARIATION_SELECTOR_TEST_RE.test(cleaned)
+        || ORPHAN_COMBINING_MARK_TEST_RE.test(cleaned)
+        || /[^\x00-\x7F]/.test(
+            cleaned
+                .replace(VARIATION_SELECTOR_RE, '')
+                .replace(ORPHAN_COMBINING_MARK_RE, '$1')
+                .replace(/[\p{L}\p{M}\p{N}/_-]+/gu, ''),
+        );
     if (!slug || strippedNonAscii) {
         const shortHash = createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 8);
         return slug ? `${slug}-${shortHash}` : `untitled-${shortHash}`;
@@ -919,6 +1235,21 @@ function toStringList(value) {
     }
     if (typeof value === 'string' && value.trim()) {
         return [value.trim()];
+    }
+    return [];
+}
+
+function toSecondaryKeyStrings(value) {
+    if (Array.isArray(value)) {
+        return value
+            .flatMap(v => (v == null ? [] : [unwrapWikilinkText(String(v)).trim()]))
+            .filter(Boolean);
+    }
+    if (typeof value === 'string' && value.trim()) {
+        return value
+            .split(',')
+            .map(s => unwrapWikilinkText(s).trim())
+            .filter(Boolean);
     }
     return [];
 }
@@ -1293,11 +1624,142 @@ function stripDataviewFieldsForSummary(text) {
         .join('\n');
 }
 
+const PRESERVED_SUMMARY_ANGLE_TOKENS = new Set([
+    'user',
+    'bot',
+    'char',
+    'group',
+    'charifnotgroup',
+    'start_of_turn',
+    'end_of_turn',
+    's',
+]);
+
+const SUMMARY_BLOCK_WRAPPER_TAGS = new Set([
+    'overview', 'details', 'summary', 'section', 'article', 'aside', 'header', 'footer',
+    'main', 'nav', 'div', 'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hgroup',
+    'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td',
+    'th', 'colgroup', 'col', 'blockquote', 'pre', 'figure', 'figcaption', 'caption',
+    'center', 'style', 'script', 'noscript', 'template', 'slot', 'fieldset', 'legend',
+    'form', 'dialog', 'search', 'address', 'head', 'body', 'html', 'title',
+]);
+
+const SUMMARY_INLINE_WRAPPER_TAGS = new Set([
+    'em', 'strong', 'b', 'i', 'u', 'small', 'sub', 'sup', 'mark', 'del', 'ins', 'span',
+    'code', 'font', 'a', 'kbd', 'samp', 'var', 'cite', 'q', 'abbr', 'dfn', 'time', 'data',
+    'ruby', 'rt', 'rp', 'label', 'tt', 'strike', 'wbr',
+]);
+
+const SUMMARY_CLOSE_LOWER_TAG_RE = /<\/([a-z][a-z0-9._-]{0,63})\s*>/g;
+const SUMMARY_HTML_XML_TAG_RE = /<(\/?)([A-Za-z][A-Za-z0-9._-]{0,63})(\s[^<>]{0,200})?\/?>/g;
+const SUMMARY_HEADING_OR_DIVIDER_LINE_RE = /^(?:>\s*)*(?:#{1,6}(?:\s+.*|\s*)|(?:[-*_]\s*){3,})$/;
+const SUMMARY_LEADING_ANGLE_HEADER_RE = /^\s*<([^<>|]{2,80})>\s*$/;
+
+function normalizeSummaryHeaderKey(raw) {
+    return String(raw ?? '')
+        .normalize('NFC')
+        .trim()
+        .replace(/[’']/g, "'")
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+}
+
+function buildSummaryHeaderKeys(title, aliases) {
+    const keys = [];
+    const seen = new Set();
+    const candidates = [title, ...(Array.isArray(aliases) ? aliases : [])];
+    for (const raw of candidates) {
+        const key = normalizeSummaryHeaderKey(raw);
+        if (!key || seen.has(key)) continue;
+        const isCjk = UNSPACED_OR_CJK_SCRIPT_RE.test(key);
+        const cpLen = Array.from(key).length;
+        if (isCjk ? cpLen < 2 : cpLen < 3) continue;
+        if (GENERIC_SINGLE_WORD_LOREBOOK_KEYS.has(key)) continue;
+        seen.add(key);
+        keys.push(key);
+    }
+    return keys;
+}
+
+function isLeadingAngleTitleHeader(line, normTitleKeys) {
+    if (!normTitleKeys || normTitleKeys.length === 0) return false;
+    const match = String(line ?? '').match(SUMMARY_LEADING_ANGLE_HEADER_RE);
+    if (!match) return false;
+    const inner = match[1].trim();
+    if (!inner) return false;
+    const unescapedLower = inner.replace(/\u200B/g, '').trim().toLowerCase();
+    if (PRESERVED_SUMMARY_ANGLE_TOKENS.has(unescapedLower)) return false;
+    if (/[.?!;,]/.test(inner)) return false;
+    if (inner.split(/\s+/).filter(Boolean).length > 4) return false;
+    const normInner = normalizeSummaryHeaderKey(inner);
+    if (!normInner) return false;
+    for (const k of normTitleKeys) {
+        if (normInner === k || normInner.startsWith(`${k} `) || normInner.endsWith(` ${k}`)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function stripHtmlCommentsLinear(src) {
+    const str = String(src ?? '');
+    if (!str.includes('<!--')) return str;
+    const parts = [];
+    let cursor = 0;
+    for (;;) {
+        const openIdx = str.indexOf('<!--', cursor);
+        if (openIdx === -1) {
+            parts.push(str.slice(cursor));
+            break;
+        }
+        parts.push(str.slice(cursor, openIdx));
+        const closeIdx = str.indexOf('-->', openIdx + 4);
+        if (closeIdx === -1) {
+            break;
+        }
+        parts.push(' ');
+        cursor = closeIdx + 3;
+    }
+    return parts.join('');
+}
+
+function stripSummaryCommentsAndTags(markdown, { blockReplacement = ' ' } = {}) {
+    const withoutComments = stripHtmlCommentsLinear(markdown);
+    if (!withoutComments.includes('<')) return withoutComments;
+
+    const pairedLowerTags = new Set();
+    SUMMARY_CLOSE_LOWER_TAG_RE.lastIndex = 0;
+    let closeMatch;
+    while ((closeMatch = SUMMARY_CLOSE_LOWER_TAG_RE.exec(withoutComments)) !== null) {
+        const tag = closeMatch[1];
+        if (!PRESERVED_SUMMARY_ANGLE_TOKENS.has(tag)) {
+            pairedLowerTags.add(tag);
+        }
+    }
+
+    return withoutComments.replace(
+        SUMMARY_HTML_XML_TAG_RE,
+        (fullMatch, slash, rawTag, attrs) => {
+            const isClose = slash === '/';
+            if (isClose && attrs) return fullMatch;
+            const lowerTag = rawTag.toLowerCase();
+            if (PRESERVED_SUMMARY_ANGLE_TOKENS.has(lowerTag)) return fullMatch;
+            if (SUMMARY_INLINE_WRAPPER_TAGS.has(lowerTag)) return '';
+            if (SUMMARY_BLOCK_WRAPPER_TAGS.has(lowerTag)) return blockReplacement;
+            if (/^[a-z]/.test(rawTag) && pairedLowerTags.has(lowerTag)) return blockReplacement;
+            return fullMatch;
+        },
+    );
+}
+
 /**
- * Converts Obsidian wikilinks and basic inline markdown into clean plain prose for summaries.
+ * Converts Obsidian wikilinks and basic inline markdown into clean plain prose for summaries,
+ * stripping HTML comments and structural XML/HTML wrappers while preserving ST macros and
+ * LLM special tokens.
  */
 export function cleanMarkdownForSummary(markdown) {
-    const withoutEmbeds = String(markdown ?? '').replace(/!\[\[[^\[\]\n]+\]\]/g, '');
+    const withoutEmbeds = stripSummaryCommentsAndTags(markdown, { blockReplacement: ' ' })
+        .replace(/!\[\[[^\[\]\n]+\]\]/g, '');
     return stripDataviewFieldsForSummary(withoutEmbeds)
         .replace(/\[\[([^\[\]\n]+)\]\]/g, (_m, inner) => formatWikilinkDisplay(inner))
         .replace(/~~[^~]+~~/g, '')
@@ -1310,6 +1772,40 @@ export function cleanMarkdownForSummary(markdown) {
         .replace(/(?<![\p{L}\p{N}_])_([^\s_](?:[^_\n]*?[^\s_])?)_(?![\p{L}\p{N}_])/gu, '$1')
         .replace(/\s+/g, ' ')
         .trim();
+}
+
+/**
+ * Extracts the first real prose summary from Markdown, skipping HTML comments, structural
+ * XML/HTML wrappers, thematic dividers, and ATX heading-only lines (including optional `> `
+ * blockquote prefixes). Falls back to `fallback` only when zero prose remains.
+ */
+export function extractSummaryFromMarkdown(
+    markdown,
+    { fallback = '', maxWords = 52, title = '', aliases = [] } = {},
+) {
+    const prepared = stripSummaryCommentsAndTags(
+        String(markdown ?? '').replace(/\r\n/g, '\n'),
+        { blockReplacement: '\n' },
+    );
+    const normTitleKeys = (title || (Array.isArray(aliases) && aliases.length > 0))
+        ? buildSummaryHeaderKeys(title, aliases)
+        : [];
+    const blocks = prepared.split(/\n{2,}/);
+    for (const block of blocks) {
+        const proseLines = [];
+        for (const line of block.split('\n')) {
+            const t = line.trim();
+            if (!t || SUMMARY_HEADING_OR_DIVIDER_LINE_RE.test(t)) continue;
+            if (proseLines.length === 0 && isLeadingAngleTitleHeader(t, normTitleKeys)) continue;
+            proseLines.push(line);
+        }
+        if (proseLines.length === 0) continue;
+        const cleaned = cleanMarkdownForSummary(proseLines.join('\n'));
+        if (cleaned) {
+            return truncateWords(cleaned, maxWords);
+        }
+    }
+    return String(fallback ?? '');
 }
 
 function truncateWords(text, maxWords = 52) {
@@ -1481,7 +1977,8 @@ export function extractLinksFromNote(frontmatter = {}, body = '', options = {}) 
     };
 
     for (const [key, val] of Object.entries(frontmatter ?? {})) {
-        if (CANONICAL_FRONTMATTER_KEYS.has(key.toLowerCase())) continue;
+        const lowerKey = key.toLowerCase();
+        if (CANONICAL_FRONTMATTER_KEYS.has(lowerKey) || FRONTMATTER_NON_RELATION_KEYS.has(lowerKey)) continue;
         const values = Array.isArray(val) ? val : [val];
         for (const item of values) {
             if (typeof item !== 'string') continue;
@@ -1686,6 +2183,110 @@ function parseOptionalBooleanFlag(value) {
 
 const BOLD_HEADING_RE = /^\*\*([^*\n]{2,70})\*\*:?\s*$/;
 
+const DECORATIVE_DIVIDER_LINE_RE = /^\s*(?:---+|___+|\*\*\*+|═{3,}|─{3,}|━{3,}|~{3,})\s*$/;
+
+const SECTION_EDGE_DIVIDER_LINE_RE = /^(?:---+|═{3,}|─{3,}|━{3,})$/;
+
+const BRACKET_SECTION_LINE_RE = /^\s*(?:\[([^[\]\n]{2,64})\]|【([^【】\n]{2,64})】):?\s*$/;
+
+const XML_OPEN_TAG_LINE_RE = /^\s*<([A-Za-z][A-Za-z0-9_-]{1,39})>\s*$/;
+
+const XML_CLOSE_TAG_LINE_RE = /^\s*<\/([A-Za-z][A-Za-z0-9_-]{1,39})>\s*$/;
+
+const PLAIN_COLON_LABEL_LINE_RE = /^\s*([\p{Lu}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\p{Script=Tibetan}\p{Script=Tai_Le}\p{Script=New_Tai_Lue}\p{Script=Tai_Tham}\p{Script=Tai_Viet}][\p{L}\p{M}\p{N}_ &'/-]{1,39}):\s*$/u;
+
+const DIALOGUE_QUOTE_START_RE = /^[\s>*-]*["“'‘「『]/;
+
+const EXCLUDED_BRACKET_LABELS = new Set([
+    'sic',
+    'edit',
+    'citation needed',
+    'todo',
+    'tbd',
+    'wip',
+    'redacted',
+    'ooc',
+]);
+
+const EXCLUDED_XML_SECTION_TAGS = new Set([
+    'a', 'abbr', 'article', 'aside', 'assistant', 'audio', 'b', 'blockquote', 'body', 'bot', 'br',
+    'button', 'canvas', 'caption', 'center', 'char', 'charifnotgroup', 'cite', 'code', 'col',
+    'colgroup', 'data', 'datalist', 'dd', 'del', 'details', 'dfn', 'dialog', 'div', 'dl', 'dt',
+    'em', 'embed', 'end', 'end_of_turn', 'fieldset', 'figcaption', 'figure', 'font', 'footer',
+    'form', 'group', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'header', 'hgroup', 'hr', 'html',
+    'human', 'i', 'iframe', 'img', 'input', 'ins', 'kbd', 'label', 'legend', 'li', 'link', 'main',
+    'map', 'mark', 'menu', 'meta', 'meter', 'nav', 'noscript', 'object', 'ol', 'optgroup',
+    'option', 'output', 'p', 'param', 'picture', 'pre', 'progress', 'q', 'reasoning', 'rp', 'rt',
+    'ruby', 's', 'samp', 'script', 'search', 'section', 'select', 'slot', 'small', 'source',
+    'span', 'start', 'start_of_turn', 'strike', 'strong', 'style', 'sub', 'summary', 'sup', 'svg',
+    'system', 'table', 'tbody', 'td', 'template', 'textarea', 'tfoot', 'th', 'thead', 'think',
+    'thought', 'time', 'title', 'tr', 'track', 'tt', 'u', 'ul', 'user', 'var', 'video', 'wbr',
+]);
+
+export const SELECTIVE_LOGIC_VALUES = Object.freeze([
+    'none',
+    'and_any',
+    'not_all',
+    'not_any',
+    'and_all',
+]);
+
+/**
+ * Normalizes SillyTavern World Info `selectiveLogic` (`0..3` or string enum) into canonical
+ * `'none' | 'and_any' | 'not_all' | 'not_any' | 'and_all'`. Always returns `'none'` when
+ * `hasSecondaryKeys` is false so empty `secondary_keys` never disables an entry.
+ */
+export function normalizeSelectiveLogic(raw, hasSecondaryKeys = true) {
+    if (!hasSecondaryKeys) return 'none';
+    if (raw === undefined || raw === null || raw === false || raw === '') return 'none';
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+        const code = Math.trunc(raw);
+        if (code === 0) return 'and_any';
+        if (code === 1) return 'not_all';
+        if (code === 2) return 'not_any';
+        if (code === 3) return 'and_all';
+        return 'and_any';
+    }
+    const clean = String(raw).trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (!clean || clean === 'none' || clean === 'false' || clean === 'off') return 'none';
+    if (clean === '0' || clean === 'and_any' || clean === 'any') return 'and_any';
+    if (clean === '1' || clean === 'not_all') return 'not_all';
+    if (clean === '2' || clean === 'not_any') return 'not_any';
+    if (clean === '3' || clean === 'and_all' || clean === 'all') return 'and_all';
+    return 'and_any';
+}
+
+export function extractSelectiveFrontmatterRule(frontmatter = {}) {
+    const fm = (frontmatter && typeof frontmatter === 'object' && !Array.isArray(frontmatter)) ? frontmatter : {};
+    const rawSecValues = [];
+    let rawSelectiveLogic;
+    for (const [key, val] of Object.entries(fm)) {
+        const lowerKey = key.toLowerCase();
+        if (lowerKey === 'secondary_keys' || lowerKey === 'secondarykeys' || lowerKey === 'keysecondary') {
+            rawSecValues.push(...toSecondaryKeyStrings(val));
+        } else if ((lowerKey === 'selective_logic' || lowerKey === 'selectivelogic') && rawSelectiveLogic === undefined) {
+            rawSelectiveLogic = val;
+        }
+    }
+    const secondaryKeys = dedupeStrings(rawSecValues);
+    const selectiveLogic = normalizeSelectiveLogic(
+        rawSelectiveLogic !== undefined ? rawSelectiveLogic : (secondaryKeys.length > 0 ? 'and_any' : 'none'),
+        secondaryKeys.length > 0,
+    );
+    return { selectiveLogic, secondaryKeys };
+}
+
+function humanizeXmlSectionTag(rawTag) {
+    return String(rawTag ?? '')
+        .replace(/[_-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .split(' ')
+        .filter(Boolean)
+        .map(word => (/^[A-Z0-9]{2,}$/.test(word) ? word : `${word[0].toUpperCase()}${word.slice(1)}`))
+        .join(' ');
+}
+
 function parseBoldHeadingCandidate(line) {
     const match = line.match(BOLD_HEADING_RE);
     if (!match) return null;
@@ -1694,8 +2295,235 @@ function parseBoldHeadingCandidate(line) {
     return candidate;
 }
 
+function parseBracketHeadingCandidate(line) {
+    const m = line.match(BRACKET_SECTION_LINE_RE);
+    if (!m) return null;
+    const inner = String(m[1] ?? m[2] ?? '').replace(/:\s*$/, '').trim();
+    if (inner.length < 2 || inner.length > 64) return null;
+    if (inner.startsWith('^') || inner.includes('::') || /[.!?]$/.test(inner)) return null;
+    if (!/\p{L}/u.test(inner)) return null;
+    if (EXCLUDED_BRACKET_LABELS.has(inner.toLowerCase())) return null;
+    const words = inner.split(/\s+/).filter(Boolean);
+    if (words.length > 7) return null;
+    const firstLetterMatch = inner.match(/\p{L}/u);
+    if (firstLetterMatch && /\p{Ll}/u.test(firstLetterMatch[0])) {
+        return null;
+    }
+    return inner;
+}
+
+function scanNonMarkdownSectionStructure(lines) {
+    const nonFenced = new Uint8Array(lines.length);
+    let inFence = false;
+    let fenceChar = '';
+    let fenceLen = 0;
+    let hasAtxHeading = false;
+    let boldCount = 0;
+
+    const xmlStack = [];
+    const xmlOpenByLine = new Map();
+    const xmlCloseByLine = new Map();
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!inFence) {
+            const opened = parseFenceOpen(line);
+            if (opened) {
+                inFence = true;
+                fenceChar = opened.char;
+                fenceLen = opened.len;
+                continue;
+            }
+            nonFenced[i] = 1;
+            if (/^(#{1,4})\s+.+/.test(line)) {
+                hasAtxHeading = true;
+                continue;
+            }
+            if ((i === 0 || lines[i - 1].trim() === '') && parseBoldHeadingCandidate(line) !== null) {
+                boldCount += 1;
+            }
+            const openMatch = line.match(XML_OPEN_TAG_LINE_RE);
+            if (openMatch) {
+                const rawTag = openMatch[1];
+                const lowerTag = rawTag.toLowerCase();
+                if (!EXCLUDED_XML_SECTION_TAGS.has(lowerTag)) {
+                    xmlStack.push({ lineIndex: i, rawTag, lowerTag });
+                }
+                continue;
+            }
+            const closeMatch = line.match(XML_CLOSE_TAG_LINE_RE);
+            if (closeMatch && xmlStack.length > 0) {
+                const lowerClose = closeMatch[1].toLowerCase();
+                let matchIdx = -1;
+                for (let s = xmlStack.length - 1; s >= 0; s--) {
+                    if (xmlStack[s].lowerTag === lowerClose) {
+                        matchIdx = s;
+                        break;
+                    }
+                }
+                if (matchIdx >= 0) {
+                    const openedTag = xmlStack[matchIdx];
+                    xmlStack.length = matchIdx;
+                    let hasInnerContent = false;
+                    for (let k = openedTag.lineIndex + 1; k < i; k++) {
+                        if (nonFenced[k] && lines[k].trim() !== '' && !XML_CLOSE_TAG_LINE_RE.test(lines[k])) {
+                            hasInnerContent = true;
+                            break;
+                        }
+                    }
+                    if (hasInnerContent) {
+                        xmlOpenByLine.set(openedTag.lineIndex, {
+                            lowerTag: openedTag.lowerTag,
+                            headingText: humanizeXmlSectionTag(openedTag.rawTag),
+                            closeLineIndex: i,
+                        });
+                        xmlCloseByLine.set(i, openedTag.lowerTag);
+                    }
+                }
+            }
+        } else if (isFenceClose(line, fenceChar, fenceLen)) {
+            inFence = false;
+            fenceChar = '';
+            fenceLen = 0;
+        }
+    }
+
+    const isBoundaryBefore = idx => {
+        if (idx === 0) return true;
+        const prev = lines[idx - 1];
+        return prev.trim() === ''
+            || DECORATIVE_DIVIDER_LINE_RE.test(prev)
+            || xmlOpenByLine.has(idx - 1)
+            || xmlCloseByLine.has(idx - 1);
+    };
+
+    const isEndedLineBefore = idx => {
+        if (isBoundaryBefore(idx)) return true;
+        const prev = lines[idx - 1];
+        return /[.!?。！？…"”'’)\]}>]\s*$/u.test(prev)
+            || /^\s*(?:[-*+]|\d+[.)])\s+/.test(prev)
+            || /^[^:\n]{1,40}:\s+\S/.test(prev);
+    };
+
+    const allBracketCandidates = new Map();
+    for (let i = 0; i < lines.length; i++) {
+        if (!nonFenced[i] || xmlOpenByLine.has(i) || xmlCloseByLine.has(i)) continue;
+        const cand = parseBracketHeadingCandidate(lines[i]);
+        if (cand !== null) allBracketCandidates.set(i, cand);
+    }
+
+    const rawBracketByLine = new Map();
+    for (const [i, cand] of allBracketCandidates.entries()) {
+        if (isBoundaryBefore(i) || allBracketCandidates.size >= 2) {
+            rawBracketByLine.set(i, cand);
+        }
+    }
+
+    const bracketHeadingByLine = new Map();
+    for (const [lineIdx, headingText] of rawBracketByLine.entries()) {
+        let hasProse = false;
+        for (let j = lineIdx + 1; j < lines.length; j++) {
+            if (!nonFenced[j]) {
+                hasProse = true;
+                break;
+            }
+            const nxt = lines[j];
+            if (nxt.trim() === '') continue;
+            if (
+                /^(#{1,4})\s+/.test(nxt)
+                || DECORATIVE_DIVIDER_LINE_RE.test(nxt)
+                || parseBoldHeadingCandidate(nxt) !== null
+                || rawBracketByLine.has(j)
+                || xmlOpenByLine.has(j)
+                || xmlCloseByLine.has(j)
+            ) {
+                break;
+            }
+            hasProse = true;
+            break;
+        }
+        if (hasProse) {
+            bracketHeadingByLine.set(lineIdx, headingText);
+        }
+    }
+
+    const plainHeadingByLine = new Map();
+    if (!hasAtxHeading) {
+        const rawPlainCandidates = [];
+        const labelFreq = new Map();
+        let dialogueStyleCount = 0;
+        for (let i = 0; i < lines.length; i++) {
+            if (!nonFenced[i] || xmlOpenByLine.has(i) || xmlCloseByLine.has(i) || bracketHeadingByLine.has(i)) {
+                continue;
+            }
+            if (!isEndedLineBefore(i)) continue;
+            const pm = lines[i].match(PLAIN_COLON_LABEL_LINE_RE);
+            if (!pm) continue;
+            const label = pm[1].trim();
+            if (label.includes('::') || /[.!?]$/.test(label)) continue;
+            const words = label.split(/\s+/).filter(Boolean);
+            if (words.length > 4) continue;
+            const normLabel = label.toLowerCase();
+            labelFreq.set(normLabel, (labelFreq.get(normLabel) ?? 0) + 1);
+
+            let firstNextLine = '';
+            let firstNextIdx = -1;
+            for (let j = i + 1; j < lines.length; j++) {
+                if (!nonFenced[j]) {
+                    firstNextLine = '__code__';
+                    firstNextIdx = j;
+                    break;
+                }
+                if (lines[j].trim() === '') continue;
+                firstNextLine = lines[j];
+                firstNextIdx = j;
+                break;
+            }
+            if (!firstNextLine) continue;
+            if (DIALOGUE_QUOTE_START_RE.test(firstNextLine)) {
+                dialogueStyleCount += 1;
+                continue;
+            }
+            if (
+                firstNextLine !== '__code__'
+                && (
+                    /^(#{1,4})\s+/.test(firstNextLine)
+                    || DECORATIVE_DIVIDER_LINE_RE.test(firstNextLine)
+                    || parseBoldHeadingCandidate(firstNextLine) !== null
+                    || bracketHeadingByLine.has(firstNextIdx)
+                    || xmlOpenByLine.has(firstNextIdx)
+                    || xmlCloseByLine.has(firstNextIdx)
+                    || PLAIN_COLON_LABEL_LINE_RE.test(firstNextLine)
+                )
+            ) {
+                continue;
+            }
+            rawPlainCandidates.push({ lineIdx: i, label, normLabel });
+        }
+
+        const uniqueValidPlain = rawPlainCandidates.filter(c => (labelFreq.get(c.normLabel) ?? 0) === 1);
+        const otherHeadingCount = bracketHeadingByLine.size + boldCount + xmlOpenByLine.size;
+        const allowPlainLabels =
+            dialogueStyleCount < uniqueValidPlain.length
+            && (uniqueValidPlain.length >= 2 || (uniqueValidPlain.length >= 1 && otherHeadingCount >= 1));
+        if (allowPlainLabels) {
+            for (const item of uniqueValidPlain) {
+                plainHeadingByLine.set(item.lineIdx, item.label);
+            }
+        }
+    }
+
+    return {
+        xmlOpenByLine,
+        xmlCloseByLine,
+        bracketHeadingByLine,
+        plainHeadingByLine,
+    };
+}
+
 function splitBodyIntoSections(body, title, outMeta = null) {
     const lines = String(body ?? '').split('\n');
+    const nonMd = scanNonMarkdownSectionStructure(lines);
     const rawSections = [];
     const headingStack = [];
     let currentBuf = [];
@@ -1705,11 +2533,19 @@ function splitBodyIntoSections(body, title, outMeta = null) {
     let fenceLen = 0;
 
     const flushSection = () => {
-        const text = currentBuf
-            .join('\n')
-            .replace(/^(?:\s*---+\s*\n)+/, '')
-            .replace(/(?:\n\s*---+\s*)+$/, '')
-            .trim();
+        let startIdx = 0;
+        let endIdx = currentBuf.length;
+        while (startIdx < endIdx) {
+            const t = currentBuf[startIdx].trim();
+            if (!t || SECTION_EDGE_DIVIDER_LINE_RE.test(t)) startIdx += 1;
+            else break;
+        }
+        while (endIdx > startIdx) {
+            const t = currentBuf[endIdx - 1].trim();
+            if (!t || SECTION_EDGE_DIVIDER_LINE_RE.test(t)) endIdx -= 1;
+            else break;
+        }
+        const text = startIdx < endIdx ? currentBuf.slice(startIdx, endIdx).join('\n').trim() : '';
         currentBuf = [];
         if (!text) return;
 
@@ -1726,6 +2562,20 @@ function splitBodyIntoSections(body, title, outMeta = null) {
             headingLines: pendingHeadingLines,
         });
         pendingHeadingLines = [];
+    };
+
+    const pushImplicitHeading = (headingText, rawLine) => {
+        flushSection();
+        pendingHeadingLines.push(rawLine);
+        while (headingStack.length > 0 && headingStack[headingStack.length - 1].isImplicit) {
+            headingStack.pop();
+        }
+        const activeBaseLevel = headingStack.length > 0 ? headingStack[headingStack.length - 1].level : 0;
+        const implicitLevel = activeBaseLevel === 0 ? 2 : Math.min(4, activeBaseLevel + 1);
+        while (headingStack.length > 0 && headingStack[headingStack.length - 1].level >= implicitLevel && headingStack[headingStack.length - 1].isImplicit) {
+            headingStack.pop();
+        }
+        headingStack.push({ level: implicitLevel, text: headingText, isImplicit: true, xmlTag: null });
     };
 
     for (let i = 0; i < lines.length; i++) {
@@ -1759,11 +2609,56 @@ function splitBodyIntoSections(body, title, outMeta = null) {
                 while (headingStack.length > 0 && headingStack[headingStack.length - 1].level >= level) {
                     headingStack.pop();
                 }
-                headingStack.push({ level, text: headingText, isImplicit: false });
+                headingStack.push({ level, text: headingText, isImplicit: false, xmlTag: null });
                 continue;
             }
 
-            if (i === 0 || lines[i - 1].trim() === '') {
+            const xmlOpened = nonMd.xmlOpenByLine.get(i);
+            if (xmlOpened) {
+                flushSection();
+                pendingHeadingLines.push(line);
+                while (headingStack.length > 0 && headingStack[headingStack.length - 1].isImplicit) {
+                    headingStack.pop();
+                }
+                const parentLevel = headingStack.length > 0 ? headingStack[headingStack.length - 1].level : 1;
+                const nextLevel = Math.min(4, Math.max(2, parentLevel + 1));
+                headingStack.push({
+                    level: nextLevel,
+                    text: xmlOpened.headingText,
+                    isImplicit: false,
+                    xmlTag: xmlOpened.lowerTag,
+                });
+                continue;
+            }
+
+            const xmlClosedTag = nonMd.xmlCloseByLine.get(i);
+            if (xmlClosedTag) {
+                flushSection();
+                while (headingStack.length > 0 && headingStack[headingStack.length - 1].isImplicit) {
+                    headingStack.pop();
+                }
+                for (let s = headingStack.length - 1; s >= 0; s--) {
+                    if (headingStack[s].xmlTag === xmlClosedTag) {
+                        headingStack.length = s;
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            const bracketHeading = nonMd.bracketHeadingByLine.get(i);
+            if (bracketHeading !== undefined) {
+                pushImplicitHeading(bracketHeading, line);
+                continue;
+            }
+
+            const plainHeading = nonMd.plainHeadingByLine.get(i);
+            if (plainHeading !== undefined) {
+                pushImplicitHeading(plainHeading, line);
+                continue;
+            }
+
+            if (i === 0 || lines[i - 1].trim() === '' || DECORATIVE_DIVIDER_LINE_RE.test(lines[i - 1])) {
                 const boldCandidate = parseBoldHeadingCandidate(line);
                 if (boldCandidate !== null) {
                     let hasFollowingProse = false;
@@ -1771,9 +2666,13 @@ function splitBodyIntoSections(body, title, outMeta = null) {
                         const nextLine = lines[j];
                         if (nextLine.trim() === '') continue;
                         if (
-                            /^(#{1,4})\s+/.test(nextLine) ||
-                            /^\s*---+\s*$/.test(nextLine) ||
-                            parseBoldHeadingCandidate(nextLine) !== null
+                            /^(#{1,4})\s+/.test(nextLine)
+                            || DECORATIVE_DIVIDER_LINE_RE.test(nextLine)
+                            || parseBoldHeadingCandidate(nextLine) !== null
+                            || nonMd.bracketHeadingByLine.has(j)
+                            || nonMd.plainHeadingByLine.has(j)
+                            || nonMd.xmlOpenByLine.has(j)
+                            || nonMd.xmlCloseByLine.has(j)
                         ) {
                             break;
                         }
@@ -1781,17 +2680,7 @@ function splitBodyIntoSections(body, title, outMeta = null) {
                         break;
                     }
                     if (hasFollowingProse) {
-                        flushSection();
-                        pendingHeadingLines.push(line);
-                        while (headingStack.length > 0 && headingStack[headingStack.length - 1].isImplicit) {
-                            headingStack.pop();
-                        }
-                        const activeMdLevel = headingStack.length > 0 ? headingStack[headingStack.length - 1].level : 0;
-                        const implicitLevel = activeMdLevel === 0 ? 2 : Math.min(4, activeMdLevel + 1);
-                        while (headingStack.length > 0 && headingStack[headingStack.length - 1].level >= implicitLevel) {
-                            headingStack.pop();
-                        }
-                        headingStack.push({ level: implicitLevel, text: boldCandidate, isImplicit: true });
+                        pushImplicitHeading(boldCandidate, line);
                         continue;
                     }
                 }
@@ -1812,6 +2701,14 @@ const CANONICAL_FRONTMATTER_KEYS = new Set([
     'aliases', 'alias', 'tags', 'tag',
     'summary', 'rag', 'enabled', 'draft',
     'constant', 'always', 'pinned',
+]);
+
+const FRONTMATTER_NON_RELATION_KEYS = new Set([
+    'selective_logic',
+    'selectivelogic',
+    'secondary_keys',
+    'secondarykeys',
+    'keysecondary',
 ]);
 
 const PURE_WIKILINK_RE = /^\[\[([^\[\]\n]+)\]\]$/;
@@ -1968,11 +2865,14 @@ export function inspectMarkdownNote({
         parseOptionalBooleanFlag(frontmatter.pinned);
     const constant = Boolean(constantFlag === true);
 
+    const { selectiveLogic, secondaryKeys } = extractSelectiveFrontmatterRule(frontmatter);
+
     const relations = [];
     const extraProperties = {};
     for (const [key, val] of Object.entries(frontmatter)) {
-        if (CANONICAL_FRONTMATTER_KEYS.has(key.toLowerCase())) continue;
-        const pureTargets = extractPureWikilinkTargets(val);
+        const lowerKey = key.toLowerCase();
+        if (CANONICAL_FRONTMATTER_KEYS.has(lowerKey)) continue;
+        const pureTargets = FRONTMATTER_NON_RELATION_KEYS.has(lowerKey) ? null : extractPureWikilinkTargets(val);
         if (pureTargets) {
             for (const target of pureTargets) {
                 relations.push({ predicate: key, target });
@@ -2024,6 +2924,8 @@ export function inspectMarkdownNote({
             summary,
             rag,
             constant,
+            selectiveLogic,
+            secondaryKeys,
             relations,
             extraProperties,
             extraKeys,
@@ -2070,7 +2972,8 @@ export function composeMarkdownNote({
     for (const rel of rawRelations) {
         if (!rel || typeof rel !== 'object') continue;
         const pred = String(rel.predicate ?? '').trim();
-        if (!pred || CANONICAL_FRONTMATTER_KEYS.has(pred.toLowerCase())) continue;
+        const predLower = pred.toLowerCase();
+        if (!pred || CANONICAL_FRONTMATTER_KEYS.has(predLower) || FRONTMATTER_NON_RELATION_KEYS.has(predLower)) continue;
         let cleanTarget = String(rel.target ?? '').trim();
         while (cleanTarget.startsWith('[[')) cleanTarget = cleanTarget.slice(2);
         while (cleanTarget.endsWith(']]')) cleanTarget = cleanTarget.slice(0, -2);
@@ -2213,17 +3116,26 @@ export function parseMarkdownNote({
         parseOptionalBooleanFlag(frontmatter.pinned);
     const constant = Boolean(constantFlag === true);
 
+    const { selectiveLogic, secondaryKeys } = extractSelectiveFrontmatterRule(frontmatter);
+
     const sectionMeta = { trailingHeadingLines: [] };
     const rawSections = splitBodyIntoSections(body, title, sectionMeta);
 
-    // Derive leadSummary from YAML `summary` or the first prose paragraph.
+    // Derive leadSummary from YAML `summary` or the first real prose paragraph across sections.
     let leadSummary = typeof frontmatter.summary === 'string' ? frontmatter.summary.trim() : '';
-    if (!leadSummary && rawSections.length > 0) {
-        const firstPara = rawSections[0].body
-            .split(/\n{2,}/)
-            .map(p => cleanMarkdownForSummary(p))
-            .find(p => p.length > 0) ?? '';
-        leadSummary = truncateWords(firstPara, 52);
+    if (!leadSummary) {
+        for (const sec of rawSections) {
+            const candidate = extractSummaryFromMarkdown(sec.body, {
+                fallback: '',
+                maxWords: 52,
+                title,
+                aliases,
+            });
+            if (candidate) {
+                leadSummary = candidate;
+                break;
+            }
+        }
     }
     if (!leadSummary) {
         leadSummary = `${title} (${entityType})`;
@@ -2285,8 +3197,62 @@ export function parseMarkdownNote({
         knownBy,
         ragEnabled,
         constant,
+        selectiveLogic,
+        secondaryKeys,
         leadSummary,
         sections,
         links,
     };
+}
+
+const PARSER_CJK_SCRIPT_RE = UNSPACED_OR_CJK_SCRIPT_RE;
+
+/**
+ * Setting-agnostic ultra-broad single-word English common nouns / booleans that community
+ * SillyTavern lorebooks frequently stuff into glossary/mechanics `key` arrays. Kept out of
+ * unconditional secondary `aliases:` and `autoLink` when `normKey !== normTitle`, and
+ * withheld from unconditional `sections_fts.aliases` when gated by positive `selective_logic`.
+ */
+export const GENERIC_SINGLE_WORD_LOREBOOK_KEYS = new Set([
+    'air', 'all', 'any', 'area', 'arm', 'arms', 'art', 'attack', 'back', 'bad', 'battle', 'bed',
+    'blood', 'body', 'book', 'boy', 'boys', 'child', 'children', 'city', 'class', 'clothes',
+    'coin', 'coins', 'cold', 'combat', 'copper', 'country', 'currency', 'dark', 'day', 'days',
+    'dead', 'death', 'door', 'drink', 'earth', 'east', 'end', 'enemy', 'energy', 'evil', 'eye',
+    'eyes', 'face', 'fact', 'facts', 'false', 'family', 'father', 'fear', 'fight', 'fire', 'food',
+    'force', 'forest', 'friend', 'friends', 'game', 'girl', 'girls', 'god', 'gods', 'gold', 'good',
+    'ground', 'group', 'guild', 'hair', 'hand', 'hands', 'head', 'heart', 'heat', 'help', 'hidden',
+    'high', 'history', 'home', 'horse', 'hot', 'hour', 'hours', 'house', 'human', 'humans', 'ice',
+    'info', 'information', 'iron', 'item', 'items', 'job', 'king', 'kingdom', 'knowledge', 'lady',
+    'land', 'language', 'law', 'laws', 'level', 'life', 'light', 'line', 'list', 'local', 'lord',
+    'lore', 'love', 'low', 'magic', 'magical', 'man', 'mana', 'map', 'market', 'master', 'matter',
+    'men', 'metal', 'mind', 'money', 'month', 'months', 'moon', 'mother', 'mountain', 'name',
+    'nation', 'nature', 'new', 'night', 'no', 'none', 'north', 'note', 'notes', 'null', 'number',
+    'old', 'order', 'other', 'part', 'party', 'past', 'path', 'people', 'person', 'place', 'plan',
+    'plant', 'plants', 'player', 'point', 'power', 'price', 'queen', 'quest', 'race', 'rain',
+    'rank', 'real', 'realm', 'region', 'rest', 'right', 'river', 'road', 'rock', 'role', 'room',
+    'rule', 'rules', 'sea', 'season', 'secret', 'secrets', 'self', 'sex', 'shadow', 'ship', 'side',
+    'silver', 'skill', 'skills', 'sky', 'sleep', 'snow', 'soil', 'soul', 'sound', 'south', 'space',
+    'spell', 'spells', 'spirit', 'start', 'stat', 'state', 'stats', 'status', 'steel', 'stone',
+    'story', 'street', 'strength', 'sun', 'sword', 'system', 'team', 'term', 'terms', 'thing',
+    'things', 'time', 'title', 'tool', 'town', 'trade', 'tree', 'trees', 'true', 'truth', 'turn',
+    'type', 'unit', 'use', 'user', 'value', 'village', 'voice', 'wall', 'war', 'water', 'way',
+    'weapon', 'weapons', 'weather', 'week', 'weeks', 'west', 'wind', 'winter', 'woman', 'women',
+    'wood', 'woods', 'word', 'words', 'work', 'world', 'year', 'years', 'yes',
+]);
+
+export function isGenericSingleWordTriggerKey(rawTerm) {
+    const clean = String(rawTerm ?? '').normalize('NFC').trim().toLowerCase();
+    if (!clean || /\s/.test(clean) || PARSER_CJK_SCRIPT_RE.test(clean)) return false;
+    return GENERIC_SINGLE_WORD_LOREBOOK_KEYS.has(clean);
+}
+
+export function getFtsIndexableAliases(page) {
+    const aliases = Array.isArray(page?.aliases) ? page.aliases : [];
+    if (aliases.length === 0) return [];
+    const logic = page?.selectiveLogic ?? 'none';
+    const secKeys = Array.isArray(page?.secondaryKeys) ? page.secondaryKeys : [];
+    if ((logic === 'and_any' || logic === 'and_all') && secKeys.length > 0) {
+        return aliases.filter(a => !isGenericSingleWordTriggerKey(a));
+    }
+    return aliases;
 }

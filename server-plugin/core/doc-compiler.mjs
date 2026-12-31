@@ -9,7 +9,13 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { normalizeLookupKey, parseMarkdownNote, slugifyId, splitFrontmatter } from './markdown-parser.mjs';
+import {
+    normalizeLookupKey,
+    normalizeSelectiveLogic,
+    parseMarkdownNote,
+    slugifyId,
+    splitFrontmatter,
+} from './markdown-parser.mjs';
 import { atomicWriteFile, createTimeoutSignal, httpFetch } from './runtime.mjs';
 
 const FOLDER_BY_TYPE = {
@@ -202,6 +208,10 @@ export async function readExistingVaultWikiContext(vaultDir, {
             visibility: parsed.visibility === 'secret' ? 'secret' : 'public',
             knownBy: Array.isArray(parsed.knownBy) ? parsed.knownBy.map(k => sanitizeInlineText(k)).filter(Boolean) : [],
             constant: Boolean(parsed.constant),
+            selectiveLogic: parsed.selectiveLogic || 'none',
+            secondaryKeys: Array.isArray(parsed.secondaryKeys)
+                ? parsed.secondaryKeys.map(k => sanitizeInlineText(k)).filter(Boolean)
+                : [],
             summary: fmSummary || sanitizeInlineText(parsed.leadSummary),
             body: String(body ?? '').trim(),
         });
@@ -234,6 +244,10 @@ function buildExistingPageLookup(existingPages = [], occupiedRelPaths = null) {
         const title = sanitizeInlineText(raw.title);
         if (!relPath || !title) continue;
         occupiedSet.add(relPath);
+        const rawSecondaryKeys = Array.isArray(raw.secondaryKeys)
+            ? raw.secondaryKeys.map(k => sanitizeInlineText(k)).filter(Boolean)
+            : [];
+        const selectiveLogic = normalizeSelectiveLogic(raw.selectiveLogic, rawSecondaryKeys.length > 0);
         const entry = {
             relPath,
             pageId: sanitizeInlineText(raw.pageId),
@@ -248,6 +262,8 @@ function buildExistingPageLookup(existingPages = [], occupiedRelPaths = null) {
             visibility: raw.visibility === 'secret' ? 'secret' : 'public',
             knownBy: Array.isArray(raw.knownBy) ? raw.knownBy.map(k => sanitizeInlineText(k)).filter(Boolean) : [],
             constant: Boolean(raw.constant),
+            selectiveLogic,
+            secondaryKeys: selectiveLogic !== 'none' ? rawSecondaryKeys : [],
             summary: sanitizeInlineText(raw.summary),
             body: String(raw.body ?? '').trim(),
         };
@@ -1359,6 +1375,15 @@ export function buildCompiledVaultFiles({
         if (isConstant) {
             fmLines.push('constant: true');
         }
+        if (
+            matchedExisting?.selectiveLogic
+            && matchedExisting.selectiveLogic !== 'none'
+            && Array.isArray(matchedExisting.secondaryKeys)
+            && matchedExisting.secondaryKeys.length > 0
+        ) {
+            fmLines.push(`selective_logic: ${yamlQuote(matchedExisting.selectiveLogic)}`);
+            fmLines.push(`secondary_keys:\n${matchedExisting.secondaryKeys.map(k => `  - ${yamlQuote(k)}`).join('\n')}`);
+        }
         fmLines.push(
             `summary: ${yamlQuote(summary || `${title} (${type})`)}`,
             '---',
@@ -1625,7 +1650,16 @@ function dedupeCaseInsensitiveStrings(items, excludeLowerSet = new Set()) {
     return out;
 }
 
-const SOURCE_EXCLUDED_EXTRA_FM_KEYS = new Set(['rag', 'enabled', 'draft']);
+const SELECTIVE_LOGIC_KEY_ALIASES = ['selective_logic', 'selectivelogic'];
+const SECONDARY_KEYS_ALIASES = ['secondary_keys', 'secondarykeys', 'keysecondary'];
+
+const SOURCE_EXCLUDED_EXTRA_FM_KEYS = new Set([
+    'rag',
+    'enabled',
+    'draft',
+    ...SELECTIVE_LOGIC_KEY_ALIASES,
+    ...SECONDARY_KEYS_ALIASES,
+]);
 
 function isPrimitiveYamlScalar(val) {
     return typeof val === 'string'
@@ -1670,14 +1704,22 @@ function serializeExtraFrontmatterLines(targetFrontmatter = {}, sourceFrontmatte
             const lowerKey = key.toLowerCase();
             if (handledLower.has(lowerKey)) continue;
             if (excludeRagFlags && SOURCE_EXCLUDED_EXTRA_FM_KEYS.has(lowerKey)) continue;
+            const markHandled = lk => {
+                handledLower.add(lk);
+                if (SELECTIVE_LOGIC_KEY_ALIASES.includes(lk)) {
+                    for (const alias of SELECTIVE_LOGIC_KEY_ALIASES) handledLower.add(alias);
+                } else if (SECONDARY_KEYS_ALIASES.includes(lk)) {
+                    for (const alias of SECONDARY_KEYS_ALIASES) handledLower.add(alias);
+                }
+            };
             if (typeof val === 'boolean' || (typeof val === 'number' && Number.isFinite(val))) {
-                handledLower.add(lowerKey);
+                markHandled(lowerKey);
                 lines.push(`${key}: ${String(val)}`);
             } else if (typeof val === 'string') {
-                handledLower.add(lowerKey);
+                markHandled(lowerKey);
                 lines.push(`${key}: ${yamlQuote(sanitizeInlineText(val))}`);
             } else if (Array.isArray(val)) {
-                handledLower.add(lowerKey);
+                markHandled(lowerKey);
                 const cleanItems = val
                     .filter(isPrimitiveYamlScalar)
                     .map(v => sanitizeInlineText(String(v)))
