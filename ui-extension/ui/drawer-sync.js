@@ -15,6 +15,7 @@ import {
     formatRetrievalSummary,
     LEGACY_PLUGIN_STATUS_URL,
     LEGACY_PLUGIN_UPGRADE_NOTICE,
+    normalizeEpisodicWireFormat,
     PLUGIN_BASE,
 } from './text-utils.js';
 import {
@@ -843,6 +844,7 @@ export function syncEpisodicTuningBadge(settings = getSettings()) {
         Number(settings?.episodicWindowSize ?? defaults.episodicWindowSize) !== Number(defaults.episodicWindowSize)
         || Number(settings?.episodicExtractInterval ?? defaults.episodicExtractInterval) !== Number(defaults.episodicExtractInterval)
         || Number(settings?.episodicBudgetPct ?? defaults.episodicBudgetPct) !== Number(defaults.episodicBudgetPct)
+        || normalizeEpisodicWireFormat(settings?.episodicWireFormat, defaults.episodicWireFormat) !== defaults.episodicWireFormat
         || Number(settings?.episodicAutoConsolidateTurns ?? defaults.episodicAutoConsolidateTurns) !== Number(defaults.episodicAutoConsolidateTurns)
     );
     const tone = isCustom ? 'accent' : 'neutral';
@@ -882,6 +884,10 @@ export function updateEpisodicDrawerUi(enabled = getSettings().enableEpisodicMem
     const autoSleepEl = getById('ravenvault_episodic_auto_sleep_turns');
     if (autoSleepEl) {
         autoSleepEl.value = String(settings.episodicAutoConsolidateTurns);
+    }
+    const wireFormatEl = getById('ravenvault_episodic_wire_format');
+    if (wireFormatEl) {
+        wireFormatEl.value = normalizeEpisodicWireFormat(settings.episodicWireFormat);
     }
     syncEpisodicTuningBadge(settings);
     const charDisabled = isRavenVaultDisabledForContext(getStContext(), settings);

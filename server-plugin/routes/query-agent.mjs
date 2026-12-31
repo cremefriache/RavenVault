@@ -356,13 +356,18 @@ export function registerQueryAgentRoutes(router, ctx, services) {
                         return episodicRes;
                     }
                     const staticPrompt = basePayload.injectedPrompt || '';
+                    const hasPinned = Number(basePayload.pinnedCount ?? 0) > 0;
+                    const staticDynamicPrompt = basePayload.dynamicPrompt !== undefined
+                        ? (basePayload.dynamicPrompt || '')
+                        : (hasPinned ? '' : staticPrompt);
                     const staticUsed = staticPrompt ? estimateTokens(staticPrompt) : 0;
                     const pinnedTok = Math.max(0, Number(basePayload.pinnedTokenEstimate ?? 0));
-                    const staticDynUsed = Math.max(0, staticUsed - pinnedTok);
+                    const staticDynUsed = hasPinned && basePayload.dynamicPrompt !== undefined
+                        ? (staticDynamicPrompt ? estimateTokens(staticDynamicPrompt) : 0)
+                        : Math.max(0, staticUsed - pinnedTok);
                     if (staticDynUsed === 0 && !isDirectRecallOrQuestionTurn(effectiveLatestTurnText)) {
                         return episodicRes;
                     }
-                    const hasPinned = Number(basePayload.pinnedCount ?? 0) > 0;
                     const joinerReserveForBorrow = (staticDynUsed > 0 || (hasPinned && staticPrompt !== '')) ? 2 : 0;
                     const epBudgetBorrowed = Math.min(totalBudget, totalBudget - staticDynUsed - joinerReserveForBorrow);
                     if (epBudgetBorrowed < episodicBudget + 40) {
@@ -424,14 +429,23 @@ export function registerQueryAgentRoutes(router, ctx, services) {
                 const staticPrompt = basePayload.injectedPrompt || '';
                 const episodicPrompt = episodicRes.injectedPrompt || '';
                 const hasPinned = Number(basePayload.pinnedCount ?? 0) > 0;
+                const staticDynamicPrompt = basePayload.dynamicPrompt !== undefined
+                    ? (basePayload.dynamicPrompt || '')
+                    : (hasPinned ? '' : staticPrompt);
+                const pinnedPrompt = hasPinned ? (basePayload.pinnedPrompt || '') : '';
                 const mergedPrompt = hasPinned
                     ? [staticPrompt, episodicPrompt].filter(Boolean).join('\n\n')
                     : clampMergedPromptToTokenBudget(staticPrompt, episodicPrompt, queryArgs.tokenBudget);
+                const mergedDynamicPrompt = hasPinned
+                    ? clampMergedPromptToTokenBudget(staticDynamicPrompt, episodicPrompt, queryArgs.tokenBudget)
+                    : mergedPrompt;
                 const mergedTokenEstimate = mergedPrompt ? estimateTokens(mergedPrompt) : 0;
                 const mergedGatedOut = Boolean(basePayload.gatedOut) && Boolean(episodicRes.gatedOut);
                 return {
                     ...basePayload,
                     injectedPrompt: mergedPrompt,
+                    pinnedPrompt,
+                    dynamicPrompt: mergedDynamicPrompt,
                     tokenEstimate: mergedTokenEstimate,
                     gatedOut: mergedGatedOut,
                     episodicHits: episodicRes.hits,
@@ -526,6 +540,8 @@ export function registerQueryAgentRoutes(router, ctx, services) {
                     vaultIds: [],
                     tiers: [],
                     injectedPrompt: '',
+                    pinnedPrompt: '',
+                    dynamicPrompt: '',
                     hits: [],
                     neighborSummaries: [],
                     directorHook: null,

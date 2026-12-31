@@ -934,6 +934,8 @@ export async function queryVaultImpl({
     if (!rawLatest) {
         return {
             injectedPrompt: '',
+            pinnedPrompt: '',
+            dynamicPrompt: '',
             hits: [],
             neighborSummaries: [],
             tokenEstimate: 0,
@@ -983,6 +985,8 @@ export async function queryVaultImpl({
     if (allowedPages.length === 0) {
         return {
             injectedPrompt: '',
+            pinnedPrompt: '',
+            dynamicPrompt: '',
             hits: [],
             neighborSummaries: [],
             tokenEstimate: 0,
@@ -1149,8 +1153,11 @@ export async function queryVaultImpl({
             }
         }
     }
-    const pinnedTokenEstimate = pinnedHits.length > 0
-        ? estimateTokens(renderPrompt(pinnedHits, []))
+    const pinnedPrompt = pinnedHits.length > 0
+        ? renderPrompt(pinnedHits, [])
+        : '';
+    const pinnedTokenEstimate = pinnedPrompt
+        ? estimateTokens(pinnedPrompt)
         : 0;
 
     // Load opt-in compact projections ONLY when enabled and effective static lore budget <= 1300t.
@@ -1888,6 +1895,8 @@ export async function queryVaultImpl({
         if (pinnedHits.length === 0) {
             return {
                 injectedPrompt: '',
+                pinnedPrompt: '',
+                dynamicPrompt: '',
                 hits: [],
                 neighborSummaries: [],
                 tokenEstimate: 0,
@@ -1909,9 +1918,10 @@ export async function queryVaultImpl({
                 },
             };
         }
-        const pinnedPrompt = renderPrompt(pinnedHits, []);
         return {
             injectedPrompt: pinnedPrompt,
+            pinnedPrompt,
+            dynamicPrompt: '',
             hits: pinnedHits.map(mapHit),
             neighborSummaries: [],
             tokenEstimate: pinnedTokenEstimate,
@@ -2874,9 +2884,13 @@ export async function queryVaultImpl({
         }
     }
 
+    const hasDynamicContent = selectedDynamicHits.length > 0 || Boolean(directorBlock);
+    const dynamicPrompt = hasDynamicContent
+        ? clampPromptToBudget(renderPrompt(selectedDynamicHits, neighborSummaries, directorBlock, compactStats), safeBudget)
+        : '';
     const injectedPrompt = pinnedHits.length > 0
-        ? renderPrompt(combinedHits, neighborSummaries, directorBlock, compactStats)
-        : clampPromptToBudget(renderPrompt(selectedDynamicHits, neighborSummaries, directorBlock, compactStats), safeBudget);
+        ? (hasDynamicContent ? renderPrompt(combinedHits, neighborSummaries, directorBlock, null) : pinnedPrompt)
+        : dynamicPrompt;
     const finalTokens = estimateTokens(injectedPrompt);
 
     const telemetry = {
@@ -2896,6 +2910,8 @@ export async function queryVaultImpl({
 
     return {
         injectedPrompt,
+        pinnedPrompt,
+        dynamicPrompt,
         tokenEstimate: finalTokens,
         pinnedCount,
         pinnedTokenEstimate,

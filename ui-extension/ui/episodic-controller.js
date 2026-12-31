@@ -14,6 +14,7 @@ import {
     hasMessageErrorFlag,
     hasModifiedConsolidationPages,
     isAbortError,
+    normalizeEpisodicWireFormat,
     PLUGIN_BASE,
     raceWithAbortSignal,
     throwIfAborted,
@@ -836,6 +837,7 @@ export async function enqueuePostTurnEpisodicExtraction(
                 ...(editSeq !== undefined ? { editSeq } : {}),
                 isEdit: true,
                 clearTurn: true,
+                wireFormat: 'json',
                 rawReply: '{"new_edges":[],"supersede_edges":[],"thread_updates":[]}',
                 presentCharacters: commitLineage.presentCharacters,
             }),
@@ -947,9 +949,11 @@ export async function enqueuePostTurnEpisodicExtraction(
                 ...(chatVaultId ? { chatVaultId } : {}),
                 ...(isHeadTurn ? { currentTick: extractionTick } : {}),
                 ...(isEdit ? { isEdit: true } : {}),
+                wireFormat: normalizeEpisodicWireFormat(currentSettings.episodicWireFormat),
             };
         };
         const basePayload = buildExtractBasePayload(preExtractLineage, liveSettings);
+        const initialWireFormat = basePayload.wireFormat;
 
         let result = null;
         if (liveSettings.compilerSource === 'custom' && liveSettings.compilerApiUrl) {
@@ -1185,6 +1189,7 @@ export async function enqueuePostTurnEpisodicExtraction(
                             ...(activePrep.editSeq !== undefined ? { editSeq: activePrep.editSeq } : {}),
                             ...(isEdit ? { isEdit: true } : {}),
                             promptHandleMap: activePrep?.promptHandleMap ?? null,
+                            wireFormat: normalizeEpisodicWireFormat(activePrep?.wireFormat ?? initialWireFormat),
                             rawReply: String(activeRawReply ?? ''),
                             presentCharacters: commitLineage.presentCharacters,
                         }),

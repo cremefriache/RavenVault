@@ -419,6 +419,22 @@ export function parseOptionalCharacterMode(val) {
     return trimmed;
 }
 
+export function parseOptionalWireFormat(val) {
+    if (val === undefined || val === null) return 'json';
+    if (typeof val !== 'string') {
+        const err = new Error("wireFormat must be 'json' or 'plist'.");
+        err.statusCode = 400;
+        throw err;
+    }
+    const trimmed = val.trim();
+    if (trimmed !== 'json' && trimmed !== 'plist') {
+        const err = new Error(`Invalid wireFormat '${val}'. Expected 'json' or 'plist'.`);
+        err.statusCode = 400;
+        throw err;
+    }
+    return trimmed;
+}
+
 export function parseOptionalPositiveNumberArg(val, fieldName, { defaultVal, min, max }) {
     if (val === undefined) return defaultVal;
     if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {

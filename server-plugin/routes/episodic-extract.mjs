@@ -27,6 +27,7 @@ import {
     parseOptionalPositiveNumberArg,
     parseOptionalPromptHandleMap,
     parseOptionalStringArrayArg,
+    parseOptionalWireFormat,
     statRegularFileOrNull,
     validateCompilerApiBaseUrl,
     validateEpisodicChatMessages,
@@ -210,6 +211,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                 ? parseOptionalPositiveNumberArg(body.windowSize, 'windowSize', { defaultVal: 6, min: 2, max: 12 })
                 : 6;
             const characterMode = parseOptionalCharacterMode(body.characterMode);
+            const wireFormat = parseOptionalWireFormat(body.wireFormat);
             const activeCharacter = parseOptionalNullableString(body.activeCharacter, 'activeCharacter').trim();
             const activeCharacterAliases = parseOptionalStringArrayArg(body.activeCharacterAliases, 'activeCharacterAliases');
             const presentCharacters = parseOptionalStringArrayArg(body.presentCharacters, 'presentCharacters');
@@ -271,6 +273,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                         storyTimeHint: prepared.storyTimeHint ?? '',
                         narrativeClock: resolvedClock,
                         contentSha256: prepared.contentSha256,
+                        wireFormat: prepared.wireFormat ?? wireFormat,
                         systemPrompt: prepared.systemPrompt,
                         userPrompt: prepared.userPrompt,
                         promptHandleMap: prepared.promptHandleMap ?? null,
@@ -291,6 +294,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                         storyTimeHint: prepared.storyTimeHint ?? '',
                         narrativeClock: resolvedClock,
                         contentSha256: prepared.contentSha256,
+                        wireFormat: prepared.wireFormat ?? wireFormat,
                         systemPrompt: prepared.systemPrompt,
                         userPrompt: '',
                         promptHandleMap: null,
@@ -314,6 +318,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                     storyTimeHint: prepared.storyTimeHint ?? '',
                     narrativeClock: resolvedClock,
                     contentSha256: prepared.contentSha256,
+                    wireFormat: prepared.wireFormat ?? wireFormat,
                     systemPrompt: prepared.systemPrompt,
                     userPrompt: prepared.userPrompt,
                     promptHandleMap: prepared.promptHandleMap ?? null,
@@ -353,6 +358,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                     isEdit,
                     enableChitchatPreSkip: false,
                     activeSwipes: parsedActiveSwipes,
+                    wireFormat,
                 });
                 if (!prepared.skippable) {
                     markBranchPreparedWithoutDb(
@@ -474,6 +480,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                             enableChitchatPreSkip: false,
                             resolveRelatedPriorFacts,
                             activeSwipes: parsedActiveSwipes,
+                            wireFormat,
                         });
 
                         if (prepared.skippable) {
@@ -548,6 +555,8 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
             const contentSha256 = parseOptionalNullableString(body.contentSha256, 'contentSha256').trim();
             const presentCharacters = parseOptionalStringArrayArg(body.presentCharacters, 'presentCharacters');
             const storyTimeHint = parseOptionalNullableString(body.storyTimeHint, 'storyTimeHint').trim();
+            const wireFormat = parseOptionalWireFormat(body.wireFormat);
+            const finishReason = parseOptionalNullableString(body.finishReason, 'finishReason').trim();
             const parsedActiveSwipes = parseOptionalActiveSwipes(body.activeSwipes, 'activeSwipes');
             const promptHandleMap = parseOptionalPromptHandleMap(body.promptHandleMap, 'promptHandleMap');
             const messageHashes = parseOptionalMessageHashes(body.messageHashes, 'messageHashes');
@@ -921,6 +930,8 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                             storyTimeHint,
                             currentClock: { timeEpoch: 0, storyDay: 0 },
                             promptHandleMap,
+                            wireFormat,
+                            ...(finishReason ? { finishReason } : {}),
                         });
                         if (!preValidated.ok) {
                             return {
@@ -1057,6 +1068,8 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                             activeEdges: liveActiveEdges,
                             promptHandleMap,
                             activeSwipes: parsedActiveSwipes,
+                            wireFormat,
+                            ...(finishReason ? { finishReason } : {}),
                             ...(branchExisted
                                 ? (targetSingleHash ? { messageHash: targetSingleHash } : {})
                                 : { messageHashes }),
@@ -1177,6 +1190,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                 ? parseOptionalPositiveNumberArg(body.windowSize, 'windowSize', { defaultVal: 6, min: 2, max: 12 })
                 : 6;
             const characterMode = parseOptionalCharacterMode(body.characterMode);
+            const wireFormat = parseOptionalWireFormat(body.wireFormat);
             const activeCharacter = parseOptionalNullableString(body.activeCharacter, 'activeCharacter').trim();
             const activeCharacterAliases = parseOptionalStringArrayArg(body.activeCharacterAliases, 'activeCharacterAliases');
             const presentCharacters = parseOptionalStringArrayArg(body.presentCharacters, 'presentCharacters');
@@ -1419,6 +1433,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                 model,
                 maxTokens,
                 temperature,
+                includeMeta: true,
             });
 
             // L5 + Sprint 3 Density-Adaptive 3-stage pipeline:
@@ -1819,6 +1834,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                                 enableChitchatPreSkip: true,
                                 resolveRelatedPriorFacts,
                                 activeSwipes: parsedActiveSwipes,
+                                wireFormat,
                             });
 
                             // P2-2: Unsynced child fork checkLogBranchId matches /extract/prepare.
@@ -2053,6 +2069,7 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                                 isEdit,
                                 enableChitchatPreSkip: true,
                                 activeSwipes: parsedActiveSwipes,
+                                wireFormat,
                             });
                             if (prepared.skippable) {
                                 if (prepared.skipReason === 'chitchat_banter') {
@@ -2123,8 +2140,9 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
 
                     // Stage 2: Unlocked external LLM transport call (0 locks held, 0 .sqlite files created on abort/failure).
                     let rawReply;
+                    let finishReason = '';
                     try {
-                        rawReply = await baseTransport({
+                        const transportResp = await baseTransport({
                             systemPrompt: prepared.systemPrompt,
                             userPrompt: prepared.userPrompt,
                             ...(!hasExplicitMaxTokens && prepared.recommendedMaxTokens
@@ -2132,6 +2150,14 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                                 : {}),
                             signal,
                         });
+                        if (typeof transportResp === 'string') {
+                            rawReply = transportResp;
+                        } else {
+                            rawReply = transportResp?.content;
+                            finishReason = typeof transportResp?.finishReason === 'string'
+                                ? transportResp.finishReason.trim()
+                                : '';
+                        }
                     } catch (extErr) {
                         if (
                             !reqSignal.aborted
@@ -2187,6 +2213,8 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                                 storyTimeHint: k === 0 ? storyTimeHint : (runningStoryTimeHint || storyTimeHint),
                                 currentClock: runningClock,
                                 promptHandleMap: prepared.promptHandleMap ?? null,
+                                wireFormat,
+                                ...(finishReason ? { finishReason } : {}),
                             });
                             if (!preValidated.ok) {
                                 return {
@@ -2300,6 +2328,8 @@ export function registerEpisodicExtractRoutes(router, ctx, services) {
                                 activeEdges: liveActiveEdges,
                                 promptHandleMap: prepared.promptHandleMap ?? null,
                                 activeSwipes: parsedActiveSwipes,
+                                wireFormat,
+                                ...(finishReason ? { finishReason } : {}),
                                 ...(branchExisted
                                     ? (targetSingleHash ? { messageHash: targetSingleHash } : {})
                                     : { messageHashes }),

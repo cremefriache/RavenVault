@@ -12,6 +12,7 @@ import {
     ALLOWED_CONSOLIDATION_MODES,
     ALLOWED_EMBEDDER_MODES,
     ALLOWED_EMBEDDER_SECRET_KEYS,
+    ALLOWED_EPISODIC_WIRE_FORMATS,
     ALLOWED_MODAL_EDITOR_MODES,
     ALLOWED_MODAL_SORT_ORDERS,
     ALLOWED_ONBOARDING_MEMORY_CHOICES,
@@ -27,6 +28,8 @@ import {
     computeChatMessageHashes,
     EXTENSION_NAME,
     EXTENSION_PROMPT_KEY,
+    PINNED_EXTENSION_PROMPT_DEPTH,
+    PINNED_EXTENSION_PROMPT_KEY,
     formatEpisodicBackfillConfirmMessage,
     formatEpisodicPreflightHint,
     hasMessageErrorFlag,
@@ -817,6 +820,7 @@ export function getSettings() {
     const parsedPos = Number(settings.position);
     settings.position = getPromptPositions().ALLOWED_POSITIONS.has(parsedPos) ? parsedPos : getPromptPositions().IN_CHAT_POSITION;
     settings.scanWorldInfo = Boolean(settings.scanWorldInfo);
+    settings.splitPinnedPrompt = Boolean(settings.splitPinnedPrompt);
     settings.enableAgentTools = Boolean(settings.enableAgentTools);
     settings.enableEpisodicMemory = Boolean(settings.enableEpisodicMemory);
     settings.enableWorldDirector = Boolean(settings.enableWorldDirector);
@@ -839,6 +843,10 @@ export function getSettings() {
         50,
         getDefaultSettings().episodicBudgetPct,
     );
+    const rawWireFormat = String(settings.episodicWireFormat ?? '').trim().toLowerCase();
+    settings.episodicWireFormat = ALLOWED_EPISODIC_WIRE_FORMATS.has(rawWireFormat)
+        ? rawWireFormat
+        : getDefaultSettings().episodicWireFormat;
     const rawConsMode = String(settings.episodicConsolidationMode ?? '').trim().toLowerCase();
     settings.episodicConsolidationMode = ALLOWED_CONSOLIDATION_MODES.has(rawConsMode)
         ? rawConsMode
@@ -1237,6 +1245,8 @@ export function evaluatePinnedContextNotice({
 }
 
 export function clearExtensionPrompts(settings = getSettings()) {
+    const pos = getPromptPositions();
+    const systemRole = stBridge.extension_prompt_roles?.SYSTEM ?? 0;
     stBridge.setExtensionPrompt(
         EXTENSION_PROMPT_KEY,
         '',
@@ -1244,6 +1254,14 @@ export function clearExtensionPrompts(settings = getSettings()) {
         settings.depth,
         settings.scanWorldInfo,
         settings.role,
+    );
+    stBridge.setExtensionPrompt(
+        PINNED_EXTENSION_PROMPT_KEY,
+        '',
+        pos.IN_PROMPT_POSITION,
+        PINNED_EXTENSION_PROMPT_DEPTH,
+        false,
+        systemRole,
     );
     stBridge.setExtensionPrompt(
         LEGACY_EXTENSION_PROMPT_KEY,

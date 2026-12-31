@@ -140,6 +140,7 @@ import {
     hasModifiedConsolidationPages,
     isAbortError,
     LEGACY_EXTENSION_NAME,
+    normalizeEpisodicWireFormat,
     normalizeUiEmbedderMode,
     PLUGIN_BASE,
     SCENE_GROUNDING_PROMPT_TEMPLATE,
@@ -574,6 +575,14 @@ export async function runOnClean() {
     const episodicAutoSleepEl = getById('ravenvault_episodic_auto_sleep_turns');
     if (episodicAutoSleepEl) {
         episodicAutoSleepEl.value = String(getDefaultSettings().episodicAutoConsolidateTurns);
+    }
+    const episodicWireFormatEl = getById('ravenvault_episodic_wire_format');
+    if (episodicWireFormatEl) {
+        episodicWireFormatEl.value = getDefaultSettings().episodicWireFormat;
+    }
+    const splitPinnedEl = getById('ravenvault_split_pinned_prompt');
+    if (splitPinnedEl) {
+        splitPinnedEl.checked = false;
     }
     syncEpisodicTuningBadge(getDefaultSettings());
     setDrawerEpisodicStatus('Off by default \u00B7 Tracks scene facts and plot threads per chat.', 'neutral');
@@ -1524,6 +1533,12 @@ export async function runInit({ templateDir, registerSlashCommands: registerComm
             stBridge.saveSettingsDebounced();
         });
 
+        $('#ravenvault_split_pinned_prompt').prop('checked', Boolean(settings.splitPinnedPrompt)).on('change', function () {
+            const liveSettings = getSettings();
+            liveSettings.splitPinnedPrompt = Boolean($(this).prop('checked'));
+            stBridge.saveSettingsDebounced();
+        });
+
         $('#ravenvault_expand_hops').prop('checked', Boolean(settings.expandHops)).on('input', function () {
             settings.expandHops = Boolean($(this).prop('checked'));
             stBridge.saveSettingsDebounced();
@@ -1630,6 +1645,17 @@ export async function runInit({ templateDir, registerSlashCommands: registerComm
                 syncEpisodicTuningBadge(settings);
                 stBridge.saveSettingsDebounced();
             }
+        });
+
+        $('#ravenvault_episodic_wire_format').val(normalizeEpisodicWireFormat(settings.episodicWireFormat)).on('change', function () {
+            const liveSettings = getSettings();
+            liveSettings.episodicWireFormat = normalizeEpisodicWireFormat(
+                $(this).val(),
+                getDefaultSettings().episodicWireFormat,
+            );
+            $(this).val(liveSettings.episodicWireFormat);
+            syncEpisodicTuningBadge(liveSettings);
+            stBridge.saveSettingsDebounced();
         });
 
         $('#ravenvault_episodic_inspect_btn').on('click', async (ev) => {

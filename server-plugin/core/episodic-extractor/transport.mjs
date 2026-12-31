@@ -164,6 +164,7 @@ export function createOpenAiExtractorTransport({
     maxTokens = 900,
     temperature = 0.1,
     requestTimeoutMs = 30_000,
+    includeMeta = false,
 } = {}) {
     const safeMaxTokens = clamp(Math.floor(toFiniteNumber(maxTokens, 900)), 64, 8_192);
     const safeTemperature = clamp(toFiniteNumber(temperature, 0.1), 0, 2);
@@ -344,11 +345,16 @@ export function createOpenAiExtractorTransport({
             throw parseErr;
         }
 
-        const content = json?.choices?.[0]?.message?.content;
+        const choice = json?.choices?.[0];
+        const content = choice?.message?.content;
         if (typeof content !== 'string' || !content.trim()) {
             const err = new Error('Episodic extractor LLM returned an empty completion.');
             err.statusCode = 502;
             throw err;
+        }
+        if (includeMeta) {
+            const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason.trim() : '';
+            return { content, finishReason };
         }
         return content;
     };

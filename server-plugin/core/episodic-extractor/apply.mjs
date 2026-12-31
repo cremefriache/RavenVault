@@ -152,6 +152,8 @@ export function applyValidatedExtractionReply({
     activeSwipes = null,
     messageHash = undefined,
     messageHashes = undefined,
+    wireFormat = 'auto',
+    finishReason = '',
 } = {}) {
     assertValidLedger(ledger);
     const cleanBranchId = sanitizeInlineText(branchId);
@@ -277,6 +279,8 @@ export function applyValidatedExtractionReply({
         storyTimeHint: effectiveStoryTimeHint,
         currentClock: resolvedBaseClock,
         promptHandleMap: resolvedPromptHandleMap,
+        wireFormat,
+        finishReason,
     });
 
     if (!validated.ok) {
@@ -871,7 +875,7 @@ export function applyValidatedExtractionReply({
 
 function extractTransportReplyAndUsage(rawResponse) {
     if (typeof rawResponse === 'string') {
-        return { rawReply: rawResponse, usage: null };
+        return { rawReply: rawResponse, usage: null, finishReason: '' };
     }
     if (isPlainObject(rawResponse) && typeof rawResponse.content === 'string') {
         const rawUsage = isPlainObject(rawResponse.usage) ? rawResponse.usage : null;
@@ -886,9 +890,11 @@ function extractTransportReplyAndUsage(rawResponse) {
                 };
             }
         }
-        return { rawReply: rawResponse.content, usage };
+        const rawFinish = rawResponse.finishReason ?? rawResponse.finish_reason;
+        const finishReason = typeof rawFinish === 'string' ? rawFinish.trim() : '';
+        return { rawReply: rawResponse.content, usage, finishReason };
     }
-    return { rawReply: rawResponse, usage: null };
+    return { rawReply: rawResponse, usage: null, finishReason: '' };
 }
 
 function mergeTransportUsage(acc, nextUsage) {
@@ -1044,9 +1050,12 @@ export async function extractAndApplyTurnDelta({
     activeSwipes = null,
     messageHash = undefined,
     messageHashes = undefined,
+    wireFormat = 'json',
     llmTransport,
     signal = undefined,
 } = {}) {
+    const resolvedWireFormat = String(wireFormat ?? '').trim().toLowerCase() === 'plist' ? 'plist' : 'json';
+    const validatorWireFormat = resolvedWireFormat === 'plist' ? 'plist' : 'auto';
     assertValidLedger(ledger);
     const cleanBranchId = sanitizeInlineText(branchId);
     if (!cleanBranchId) {
@@ -1371,6 +1380,7 @@ export async function extractAndApplyTurnDelta({
                 replace: false,
                 enableChitchatPreSkip,
                 activeSwipes,
+                wireFormat: resolvedWireFormat,
                 resolveRelatedPriorFacts: (
                     subPriorHead >= 0
                     && typeof ledger.queryRelatedActiveEdges === 'function'
@@ -1462,7 +1472,7 @@ export async function extractAndApplyTurnDelta({
                 maxTokens: subPrepared.recommendedMaxTokens,
                 signal,
             });
-            const { rawReply, usage: subUsage } = extractTransportReplyAndUsage(rawResponse);
+            const { rawReply, usage: subUsage, finishReason: subFinishReason } = extractTransportReplyAndUsage(rawResponse);
             aggUsage = mergeTransportUsage(aggUsage, subUsage);
 
             const subSlots = deriveBatchTargetSlotsForRange({
@@ -1498,6 +1508,8 @@ export async function extractAndApplyTurnDelta({
                 replaceExisting: false,
                 isEdit: false,
                 activeSwipes,
+                wireFormat: validatorWireFormat,
+                finishReason: subFinishReason,
                 ...(subSingleHash !== undefined ? { messageHash: subSingleHash } : {}),
                 ...(k === K - 1 && messageHashes !== undefined ? { messageHashes } : {}),
             });
@@ -1646,6 +1658,7 @@ export async function extractAndApplyTurnDelta({
         replace: isExplicitReplace,
         enableChitchatPreSkip,
         activeSwipes,
+        wireFormat: resolvedWireFormat,
         resolveRelatedPriorFacts: (
             effectivePriorCeiling > 0
             && priorHeadMesId >= 0
@@ -1837,7 +1850,7 @@ export async function extractAndApplyTurnDelta({
         maxTokens: prepared.recommendedMaxTokens,
         signal,
     });
-    const { rawReply, usage: singleUsage } = extractTransportReplyAndUsage(rawResponse);
+    const { rawReply, usage: singleUsage, finishReason: singleFinishReason } = extractTransportReplyAndUsage(rawResponse);
 
     let effectiveBatchTargetTurns = batchTargetTurns;
     if (
@@ -1881,6 +1894,8 @@ export async function extractAndApplyTurnDelta({
         replaceExisting,
         isEdit,
         activeSwipes,
+        wireFormat: validatorWireFormat,
+        finishReason: singleFinishReason,
         messageHash,
         messageHashes,
     });

@@ -131,34 +131,74 @@ export const ADAPTIVE_SPLIT_SCORE_THRESHOLD = 18;
 export const MAX_ADAPTIVE_SUB_BATCHES = 4;
 
 export const EPISODIC_EXTRACT_SYSTEM_PROMPT =
-    'Extract structured episodic memory deltas from the TARGET TURN message(s). ' +
-    'Use earlier non-target turns ONLY for context; do not re-extract unchanged Active Facts. ' +
-    'Output ONLY one valid JSON object (keep any internal reasoning concise: <= 150 words for single turns, <= 250 words for multi-turn batches) with keys: ' +
-    '{"story_time_label": string, "days_elapsed": number, "time_skip_unspecified": boolean, "scene_location": string, "present_characters": string[], ' +
-    '"new_edges": [{"temp_id": string, "source_mes_id": number, "subject": string, "predicate": string, "object": string, ' +
+    'Extract episodic deltas from TARGET TURN(s) only; use prior turns solely as context; skip unchanged Active Facts. ' +
+    'Output ONLY one valid JSON object (single-line minified, no fences/indent; omit ? keys when empty/0/false; <=150w/250w reasoning): ' +
+    '{"story_time_label": string, "days_elapsed": number?, "time_skip_unspecified": boolean?, "scene_location": string, "present_characters": string[], ' +
+    '"new_edges": [{"temp_id": string?, "source_mes_id": number?, "subject": string, "predicate": string, "object": string, ' +
     '"fact_text": string, "edge_kind": "state"|"event"|"plot_thread"|"relationship"|"belief", ' +
-    '"thread_status": "none"|"open"|"progressed"|"resolved"|"abandoned", "arc_id": string, ' +
-    '"caused_by": string, "base_salience": number (0.05-1.0), "visibility": "public"|"scene_local"|"secret", ' +
-    '"day_offset": number, "event_time_ref": string, ' +
+    '"thread_status": "none"|"open"|"progressed"|"resolved"|"abandoned"?, "arc_id": string?, ' +
+    '"caused_by": string?, "base_salience": number (0.05-1.0), "visibility": "public"|"scene_local"|"secret", ' +
+    '"day_offset": number?, "event_time_ref": string?, ' +
     '"epistemics": [{"holder": string, "epistemic_state": "direct_witness"|"present_in_scene"|"told_by"|"false_belief", ' +
-    '"source_entity": string, "believed_fact": string}]}], ' +
-    '"supersede_edges": [{"edge_id": string, "superseded_by": string, "reason": "superseded"|"contradicted"|"resolved"}], ' +
-    '"thread_updates": [{"edge_id": string, "thread_status": "open"|"progressed"|"resolved"|"abandoned", "caused_by": string}]}. ' +
+    '"source_entity": string?, "believed_fact": string?}]}], ' +
+    '"supersede_edges": [{"edge_id": string, "superseded_by": string, "reason": "superseded"|"contradicted"|"resolved"}]?, ' +
+    '"thread_updates": [{"edge_id": string, "thread_status": "open"|"progressed"|"resolved"|"abandoned", "caused_by": string?}]?}. ' +
     'Rules: ' +
-    '1) fact_text/believed_fact <= 280 chars, story_time_label <= 80 chars; reuse exact canonical names from Known World Entities (or public Recent Active Facts / Related Prior Active Facts); for newly stated proper nouns, places, titles, quantities, and concrete reasons in the TARGET TURN (within Rule 2 enduring-fact and Rule 5 visibility bounds), keep exact wording concise and verbatim; set source_mes_id to the TARGET TURN index. ' +
-    '2) For pure greetings, banter, or atmospheric prose with no enduring facts/changes, return empty arrays; ' +
-    'DO extract concrete, enduring personal/biographical facts (background, relationships, preferences, possessions/equipment swaps, custody/locations/routes, debts/contracts/oaths, faction/role shifts, plans), discoveries, and world/plot changes—never fleeting gestures, temporary props, or scenic filler; for multi-turn TARGET TURNS, scan each target turn chronologically and capture secondary concrete state changes and intermediate transitions rather than collapsing multiple turns into 1–2 headline summaries. ' +
-    '3) Set edge_kind to "plot_thread" and thread_status to "open" or "progressed" ONLY for unresolved quests, mysteries, promises, vows, hazards, or active future goals/plans; set thread_status to "none" (with edge_kind "state", "event", "relationship", or "belief") for static biographical facts, enduring traits/preferences, completed past events, ordinary states, relationships, and beliefs. Emit supersede_edges ONLY when the new edge replaces the exact same entity and same attribute, state, role, location, possession, or belief slot (emit edge_kind "state" for ongoing state changes)—never supersede unrelated items from the same speaker, distinct events, or additive detail refinements that leave the prior fact true. ' +
+    '1) fact_text/believed_fact <= 280 chars, story_time_label <= 80 chars; reuse exact canonical names from Known World Entities (or public Recent Active Facts / Related Prior Active Facts); for newly stated proper nouns, places, titles, quantities, and concrete reasons in the TARGET TURN (within Rule 2 enduring-fact and Rule 5 visibility bounds), keep exact wording concise and verbatim; source_mes_id=target index (batches only); omit unused temp_id. ' +
+    '2) For pure greetings, banter, or atmospheric prose with no enduring facts/changes, return {}; ' +
+    'DO extract concrete, enduring personal/biographical facts (background, relationships, preferences, possessions/equipment swaps, custody/locations/routes, debts/contracts/oaths, faction/role shifts, plans), discoveries, and world/plot changes—never fleeting gestures, temporary props, or scenic filler; scan multi-turn batches chronologically for secondary state changes & transitions; never collapse into 1–2 headlines. ' +
+    '3) Set edge_kind to "plot_thread" and thread_status to "open" or "progressed" ONLY for unresolved quests, mysteries, promises, vows, hazards, or active future goals/plans; set thread_status to "none" (with edge_kind "state", "event", "relationship", or "belief") for static biographical facts, enduring traits/preferences, completed past events, ordinary states, relationships, and beliefs (omit "none" in JSON). Emit supersede_edges ONLY when the new edge replaces the exact same entity and same attribute, state, role, location, possession, or belief slot (emit edge_kind "state" for ongoing state changes)—never supersede unrelated items from the same speaker, distinct events, or additive detail refinements that leave the prior fact true. ' +
     '4) Reference ONLY edge_ids (short handle "E1" or full id) listed in Active Open Plot Threads, Recent Active Facts, or Related Prior Active Facts, or earlier temp_ids ("new_1") in new_edges; NEVER place Turn numbers in caused_by/edge_id; mark completed threads "resolved" via thread_updates; never invent IDs or causal cycles. ' +
-    '5) Visibility: "public" for colony/world-wide or openly known facts; "scene_local" for private 1-on-1, closed-door, whispered, or room-local discoveries (NOT known to absent characters); "secret" for covert plots/hidden facts known ONLY to listed epistemics holders (never auto-broadcast even to present_characters), listing ONLY actual witnesses/recipients or false_belief (with believed_fact); NEVER copy entity names from non-public Active Facts, Related Prior Active Facts, or Threads onto "public" edges unless in TARGET TURN text or Known World Entities. ' +
+    '5) Visibility: "public" for open facts; "scene_local" for private/room-local facts (absent chars excluded); "secret" for covert/hidden facts known ONLY to nested epistemics holders (never auto-broadcast to present_characters)—list actual witnesses/recipients or false_belief (believed_fact ONLY for false_belief; required then; positive mistaken beliefs only—NEVER emit "unaware" edges or believed_fact naming a secret, omit unaware chars); NEVER copy non-public Active/Prior Fact or Thread entity names onto "public" edges unless in TARGET TURN text or Known World Entities. ' +
     '6) Never invent unstated lore; when the player character changes a world entity, prefer that entity as "subject" (not the player persona) unless strictly about the player; populate "scene_location" with the canonical location name. ' +
-    '7) Temporal rules: "story_time_label" is CURRENT scene time (never a past event date). "days_elapsed" is an integer DELTA (default 0) counting ONLY sleep/rest cycles or explicit "N days later" skips occurring in TARGET TURN(S); keep 0 for same-day shifts, dreams/flashbacks, or dialogue mentioning past/future—NEVER echo the current Day number into days_elapsed. Set "time_skip_unspecified": true (days_elapsed: 0) ONLY for uncounted jumps ("some weeks later"). Per-edge "day_offset" (default 0) is a signed offset from the turn\'s END day ONLY for earlier (-1) or future deadline (+N) events; NEVER copy days_elapsed into day_offset for current-day post-skip events, and omit for multi-year memories. Per-edge "event_time_ref" (default "") is ONLY a stated date ("May 7, 2023", "Day 12") or compact digit relative token ("yesterday", "tomorrow", "-3d", "+2d", "last_week", "last_month", "last_year", "last_friday", "last_weekend"); never invent Gregorian dates in fantasy or undated worlds.';
+    '7) Temporal rules: "story_time_label" is CURRENT scene time (never a past event date). "days_elapsed" is an integer DELTA (default 0) counting ONLY sleep/rest cycles or explicit "N days later" skips in TARGET TURN(S); keep 0 for same-day shifts, dreams/flashbacks, or dialogue mentioning past/future—NEVER echo the current Day number into days_elapsed. Set "time_skip_unspecified": true (days_elapsed: 0) ONLY for uncounted jumps ("some weeks later"). Per-edge "day_offset" (default 0) is a signed offset from the turn\'s END day ONLY for earlier (-1) or future deadline (+N) events; NEVER copy days_elapsed into day_offset for current-day post-skip events, and omit for multi-year memories. Per-edge "event_time_ref" (default "") is ONLY a stated date ("May 7, 2023", "Day 12") or compact digit relative token ("yesterday", "tomorrow", "-3d", "+2d", "last_week", "last_month", "last_year", "last_friday", "last_weekend"); never invent Gregorian dates in fantasy or undated worlds.';
+
+/**
+ * Compact bracket-free 1-line-per-record PList extraction DSL (`M:`/`E:`/`BF:`/`S:`/`U:`).
+ * Keeps telegraphic `fact_text` strictly LAST after `| f:` and `believed_fact` strictly LAST
+ * after the first `|` on `BF:` so delimiter collisions (`|`, `"`, `:`, `=`, CJK, emoji)
+ * never corrupt structured fields. Opt-in via `prepareEpisodicExtraction({ wireFormat: 'plist' })`.
+ */
+export const EPISODIC_EXTRACT_PLIST_SYSTEM_PROMPT = [
+    'Extract episodic deltas from TARGET TURN(s) only; prior turns are context; skip unchanged Active Facts.',
+    'Output ONLY bracket-free 1-line PList records (no JSON/fences/prose), or NONE for pure banter/filler.',
+    'Format (escape | as \\| e.g. A\\|B and \\ as \\\\ ONLY before `| f:` or `|` in BF:; NEVER escape inside `| f:` or BF: text):',
+    'M: story_time_label | scene_location | pc1, pc2 | de=N? | tsu=1? (never `| f:` on M:). Always emit M: first.',
+    'E: vis | kind | sal | subject | predicate | object | opt-kv... | f: telegraphic fact',
+    'BF: holder | believed_fact verbatim (only for fb, right after its E:; put holder:fb in E:\'s ep=)',
+    'S: edge_id | superseded_by? | reason? (superseded|contradicted|resolved; match vis, no prose)',
+    'U: edge_id | thread_status | caused_by? (plot_thread handles only; never self-cite)',
+    'Codes:',
+    '- vis: pub|local|sec (public|scene_local|secret). kind: state|event|plot|rel|belief. sal: 0.05-1.0.',
+    '- opt-kv (ALL go BEFORE `| f:`, never after; each `| k=v`, omit empty/default): id=new_1 | m=N (batches) | st=open|prog|res|abnd | arc=slug | cb=E#|new_1 | do=±N (integer days only) | tr=date/token | loc=place | ep=A:dw;B:tb@Src;C:fb',
+    '- ep= (EVERY holder MUST carry :dw, :ps, :tb@Src, or :fb—NEVER bare names): dw=direct_witness, ps=present_in_scene, tb=told_by(@src), fb=false_belief.',
+    '- S reason: superseded(default)|contradicted|resolved. U status: open|prog|res|abnd.',
+    'Rules:',
+    '1) Telegraphic fact_text (last after `| f:`, <=280 chars; verbatim, NO escaping `|` inside): cut filler/articles only; preserve EXACT numbers, quantities, units, negations (not/never/no/without/cannot), dates, deadlines, proper nouns/titles, and causal/reason clauses. Reuse canonical names from Known World Entities or public Active/Prior Facts; omit unused id=.',
+    '2) NONE for pure greetings/banter/scenic filler. DO extract enduring personal/bio facts (background, relationships, preferences, gear/possession swaps, custody/locations/routes, debts/contracts/oaths, faction/role shifts, plans), discoveries, and world/plot changes—not fleeting gestures or temp props. Scan multi-turn batches chronologically for secondary state changes; never collapse to 1-2 headlines.',
+    '3) kind=plot + st=open|prog ONLY for unresolved quests, mysteries, promises, vows, hazards, or active goals/plans; omit st= for static facts, traits, completed events, states, relationships, beliefs. Emit S: ONLY on replaced state/location/owner/role/attribute/belief slots (same entity+slot, kind=state for ongoing changes, and matching vis: sec/local cannot supersede pub, sec cannot supersede local)—never supersede unrelated items, distinct events, or additive details.',
+    '4) Reference ONLY edge_ids (E1 or full id) in Active Open Plot Threads or Recent/Related Prior Facts, or earlier id=new_1; NEVER put Turn numbers in cb=/S:/U:; use U: ONLY on plot_thread handles from Active Open Plot Threads (use S: for replaced state/location/owner/event facts; never self-cite edge_id as cb=); never invent IDs or cycles.',
+    '5) Visibility: pub=open/world facts; local=private/room-local (absent chars excluded); sec=covert/hidden facts known ONLY to ep= holders (never auto-broadcast to present_characters). EVERY ep= holder needs :dw/:ps/:tb@Src/:fb. BF: X requires X:fb in that E:\'s ep=. BF: is ONLY a positive mistaken belief—NEVER emit "unaware" edges or BF: naming a secret (omit unaware chars). NEVER copy non-public Active/Prior Fact or Thread entity names onto pub edges unless in TARGET TURN text or Known World Entities.',
+    '6) Never invent unstated lore. When player changes a world entity, prefer that entity as subject unless strictly about player. Set M: scene_location to canonical name.',
+    '7) Temporal: M: story_time_label is CURRENT scene time (<=80 chars, never past date). de=N (default 0) is integer DELTA counting ONLY sleep/rest cycles or "N days later" skips in TARGET TURN(S); 0 for same-day shifts, dreams/flashbacks, or past/future talk—never echo current Day. tsu=1 (omit de=) ONLY for uncounted jumps ("some weeks later"). do=±N (default 0) is signed integer-day offset from turn END day ONLY for earlier (-1)/deadline (+N) events; never copy de= for post-skip events or use hours. tr= ONLY stated date ("May 7, 2023", "Day 12") or compact relative token ("yesterday", "tomorrow", "-3d", "+2d", "last_week", "last_month", "last_year", "last_friday", "last_weekend"); never invent Gregorian dates.',
+    'Example:',
+    'M: Day 3, Dusk | North Pier | Mira, Bram | de=1',
+    'E: pub | state | 0.65 | Iron Gate | status | locked | id=new_1 | ep=Bram:dw | f: Mira locked Iron Gate w/ brass key before dusk',
+    'E: sec | event | 0.6 | Brass Key | hidden | | ep=Mira:dw;Corv:fb | f: Mira hid brass key at North Pier',
+    'BF: Corv | Believes brass key fell in harbor tide',
+    'S: E2 | new_1 | superseded',
+    'U: E1 | res | new_1',
+].join('\n');
+
+export function normalizeExtractionWireFormat(wireFormat) {
+    return String(wireFormat ?? '').trim().toLowerCase() === 'plist' ? 'plist' : 'json';
+}
 
 export function computeBatchExtractionCaps({ targetMesId = NaN, batchStartMesId = NaN, densityLevel = null } = {}) {
     const hasMulti = Number.isFinite(targetMesId)
         && Number.isFinite(batchStartMesId)
         && batchStartMesId >= 0
-        && batchStartMesId < targetMesId;
+        && (targetMesId - batchStartMesId) >= 2;
     if (!hasMulti) {
         return {
             isMultiTurnBatch: false,
@@ -1901,7 +1941,12 @@ export function prepareEpisodicExtraction({
     activeSwipes = null,
     supplementalFacts = [],
     resolveRelatedPriorFacts = null,
+    wireFormat = 'json',
 } = {}) {
+    const resolvedWireFormat = normalizeExtractionWireFormat(wireFormat);
+    const activeSystemPrompt = resolvedWireFormat === 'plist'
+        ? EPISODIC_EXTRACT_PLIST_SYSTEM_PROMPT
+        : EPISODIC_EXTRACT_SYSTEM_PROMPT;
     const messages = Array.isArray(chatMessages) ? chatMessages : [];
     const clampedWindow = clamp(
         Math.floor(toFiniteNumber(windowSize, DEFAULT_EXTRACTION_WINDOW)),
@@ -1957,7 +2002,8 @@ export function prepareEpisodicExtraction({
             contentSha256,
             windowMessages: [],
             promptHandleMap: {},
-            systemPrompt: EPISODIC_EXTRACT_SYSTEM_PROMPT,
+            wireFormat: resolvedWireFormat,
+            systemPrompt: activeSystemPrompt,
             userPrompt: '',
             promptTokenEstimate: 0,
             densityAssessment: null,
@@ -2190,7 +2236,8 @@ export function prepareEpisodicExtraction({
                 contentSha256,
                 windowMessages,
                 promptHandleMap: {},
-                systemPrompt: EPISODIC_EXTRACT_SYSTEM_PROMPT,
+                wireFormat: resolvedWireFormat,
+                systemPrompt: activeSystemPrompt,
                 userPrompt: '',
                 promptTokenEstimate: 0,
                 densityAssessment,
@@ -2259,7 +2306,9 @@ export function prepareEpisodicExtraction({
     if (cleanPresent.length > 0) lines.push(`Present Characters in Scene: ${cleanPresent.map(escapePromptTokens).join(', ')}`);
     if (cleanStoryTimeHint) lines.push(`Current Story Time Hint: ${escapePromptTokens(cleanStoryTimeHint)}`);
     lines.push(
-        `Current Narrative Clock (baseline before target turn; emit days_elapsed delta, not absolute day): Epoch ${normalizedClock.timeEpoch}, Day ${normalizedClock.storyDay}`,
+        resolvedWireFormat === 'plist'
+            ? `Current Narrative Clock (baseline before target turn; emit de=N delta, not absolute day): Epoch ${normalizedClock.timeEpoch}, Day ${normalizedClock.storyDay}`
+            : `Current Narrative Clock (baseline before target turn; emit days_elapsed delta, not absolute day): Epoch ${normalizedClock.timeEpoch}, Day ${normalizedClock.storyDay}`,
     );
 
     if (cleanKnownEntities.length > 0) {
@@ -2267,7 +2316,12 @@ export function prepareEpisodicExtraction({
     }
 
     if (openThreads.length > 0) {
-        lines.push('', 'Active Open Plot Threads (for thread_updates, supersede_edges, or caused_by):');
+        lines.push(
+            '',
+            resolvedWireFormat === 'plist'
+                ? 'Active Open Plot Threads (for U:, S:, or cb=):'
+                : 'Active Open Plot Threads (for thread_updates, supersede_edges, or caused_by):',
+        );
         for (const t of openThreads) {
             const arc = getArcId(t);
             const edgeId = getEdgeId(t);
@@ -2285,7 +2339,12 @@ export function prepareEpisodicExtraction({
     }
 
     if (recentFacts.length > 0) {
-        lines.push('', 'Recent Active Facts (for supersede_edges or caused_by):');
+        lines.push(
+            '',
+            resolvedWireFormat === 'plist'
+                ? 'Recent Active Facts (for S: or cb=):'
+                : 'Recent Active Facts (for supersede_edges or caused_by):',
+        );
         for (const f of recentFacts) {
             const edgeId = getEdgeId(f);
             const handle = handleByEdgeId.get(edgeId);
@@ -2301,7 +2360,12 @@ export function prepareEpisodicExtraction({
     }
 
     if (relatedPriorFacts.length > 0) {
-        lines.push('', 'Related Prior Active Facts (FTS-matched older facts for supersede_edges or caused_by):');
+        lines.push(
+            '',
+            resolvedWireFormat === 'plist'
+                ? 'Related Prior Active Facts (FTS-matched older facts for S: or cb=):'
+                : 'Related Prior Active Facts (FTS-matched older facts for supersede_edges or caused_by):',
+        );
         for (const f of relatedPriorFacts) {
             const edgeId = getEdgeId(f);
             const handle = handleByEdgeId.get(edgeId);
@@ -2319,19 +2383,22 @@ export function prepareEpisodicExtraction({
     const targetRangeLabel = isMultiTurnBatch
         ? `TARGET TURNS ${effectiveBatchStart}..${rawTargetMesId}`
         : `TARGET TURN ${rawTargetMesId}`;
-    if (isMultiTurnBatch) {
+    if (batchCaps.isMultiTurnBatch) {
         const isHighDensity = densityAssessment.level === 'high' || densityAssessment.level === 'very_high';
+        const srcFieldHint = resolvedWireFormat === 'plist' ? 'm=N' : 'source_mes_id';
         lines.push(
             '',
             isHighDensity
-                ? 'Multi-Turn Completeness Checklist (HIGH-DENSITY BATCH): Scan EVERY [Turn N — TARGET TURN] chronologically from earliest to latest. Do NOT collapse multiple turns into 1–2 headline summaries—capture every durable secondary state change (equipment/item swaps, custody/container moves, routes/locations, debts/contracts/oaths/receipts, faction/role updates, and intermediate state transitions) with accurate per-turn source_mes_id.'
-                : 'Multi-Turn Completeness Checklist: Scan EVERY [Turn N — TARGET TURN] chronologically and capture both primary events and durable secondary concrete state changes (equipment/items, locations/routes, debts/contracts, roles, and intermediate transitions) with accurate source_mes_id.',
+                ? `Multi-Turn Completeness Checklist (HIGH-DENSITY BATCH): Scan EVERY [Turn N — TARGET TURN] chronologically from earliest to latest. Do NOT collapse multiple turns into 1–2 headline summaries—capture every durable secondary state change (equipment/item swaps, custody/container moves, routes/locations, debts/contracts/oaths/receipts, faction/role updates, and intermediate state transitions) with accurate per-turn ${srcFieldHint}.`
+                : `Multi-Turn Completeness Checklist: Scan EVERY [Turn N — TARGET TURN] chronologically and capture both primary events and durable secondary concrete state changes (equipment/items, locations/routes, debts/contracts, roles, and intermediate transitions) with accurate ${srcFieldHint}.`,
         );
     }
     lines.push(
         '',
         isMultiTurnBatch
-            ? `Dialogue Window (${windowMessages.length} turns; combine all new facts, supersessions, and thread updates across ${targetRangeLabel} into ONE single JSON object):`
+            ? (resolvedWireFormat === 'plist'
+                ? `Dialogue Window (${windowMessages.length} turns; combine all new facts, supersessions, and thread updates across ${targetRangeLabel} into ONE PList block):`
+                : `Dialogue Window (${windowMessages.length} turns; combine all new facts, supersessions, and thread updates across ${targetRangeLabel} into ONE single JSON object):`)
             : `Dialogue Window (${windowMessages.length} turns; extract ONLY new deltas from ${targetRangeLabel}):`,
     );
     for (const msg of windowMessages) {
@@ -2342,8 +2409,13 @@ export function prepareEpisodicExtraction({
 
     lines.push(
         '',
-        `Output ONLY one single valid JSON delta object (never a JSON array) for ${targetRangeLabel} ` +
-        `(at most ${batchCaps.maxEdges} new_edges, ${batchCaps.maxSupersessions} supersede_edges, and ${batchCaps.maxThreadUpdates} thread_updates).`,
+        resolvedWireFormat === 'plist'
+            ? `Output ONLY PList lines (always M: first, then E:/BF:/S:/U:) or NONE for ${targetRangeLabel} ` +
+              `(<= ${batchCaps.maxEdges} E:, ${batchCaps.maxSupersessions} S:, ${batchCaps.maxThreadUpdates} U:). ` +
+              'No fences/prose/JSON; no `| f:` on M:; escape | as \\| before `| f:` only (never inside `| f:`); ALL opt-kv (st=, id=, ep=) BEFORE `| f:`; telegraphic fact_text last (keep numbers/units/negations/dates/names/reasons); every ep= holder needs :dw/:ps/:tb/:fb; BF: X needs X:fb and ONLY positive false beliefs (never "unaware" of secrets).'
+            : `Output ONLY one single valid JSON delta object (never a JSON array) for ${targetRangeLabel} ` +
+              `(at most ${batchCaps.maxEdges} new_edges, ${batchCaps.maxSupersessions} supersede_edges, and ${batchCaps.maxThreadUpdates} thread_updates) — ` +
+              'single-line minified JSON (no fences/indent); omit `?` defaults (incl. believed_fact unless false_belief); keep epistemics nested.',
     );
 
     const userPrompt = lines.join('\n');
@@ -2358,9 +2430,10 @@ export function prepareEpisodicExtraction({
         contentSha256,
         windowMessages,
         promptHandleMap,
-        systemPrompt: EPISODIC_EXTRACT_SYSTEM_PROMPT,
+        wireFormat: resolvedWireFormat,
+        systemPrompt: activeSystemPrompt,
         userPrompt,
-        promptTokenEstimate: estimateTokens(EPISODIC_EXTRACT_SYSTEM_PROMPT) + estimateTokens(userPrompt),
+        promptTokenEstimate: estimateTokens(activeSystemPrompt) + estimateTokens(userPrompt),
         densityAssessment,
         skippable: false,
         skipReason: null,

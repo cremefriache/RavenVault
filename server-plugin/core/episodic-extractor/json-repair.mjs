@@ -50,6 +50,77 @@ export function findBalancedJsonSpanLocal(text, startIdx, scanBudget = null) {
     return -1;
 }
 
+const isJsonWhitespace = c => c === ' ' || c === '\t' || c === '\r' || c === '\n';
+
+function canDropStrayDuplicateCloser(src, idx, ch, stack, lastSigChar, droppedMismatchedCount) {
+    if (stack.length === 0 || stack[stack.length - 1] === ch) return false;
+    if (ch !== lastSigChar || droppedMismatchedCount !== 0) return false;
+    let m = idx + 1;
+    while (m < src.length && isJsonWhitespace(src[m])) m++;
+    return m < src.length && (src[m] === ',' || src[m] === '}' || src[m] === ']');
+}
+
+function findBalancedJsonSpanWithStrayCloser(text, startIdx, scanBudget = null) {
+    const stack = [];
+    let inString = false;
+    let escaped = false;
+    let lastSigChar = '';
+    let droppedMismatchedCount = 0;
+    let sawStrayCloser = false;
+
+    for (let i = startIdx; i < text.length; i++) {
+        if (scanBudget !== null) {
+            if (scanBudget.remaining <= 0) return -1;
+            scanBudget.remaining -= 1;
+        }
+        const ch = text[i];
+        if (inString) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === '\\') {
+                escaped = true;
+            } else if (ch === '"') {
+                inString = false;
+                lastSigChar = '"';
+                droppedMismatchedCount = 0;
+            }
+            continue;
+        }
+        if (ch === '"') {
+            inString = true;
+        } else if (ch === '{' || ch === '[') {
+            stack.push(ch === '{' ? '}' : ']');
+            lastSigChar = ch;
+            droppedMismatchedCount = 0;
+        } else if (ch === '}' || ch === ']') {
+            if (stack.length > 0 && stack[stack.length - 1] === ch) {
+                stack.pop();
+                lastSigChar = ch;
+                droppedMismatchedCount = 0;
+                if (stack.length === 0) {
+                    return sawStrayCloser ? i : -1;
+                }
+            } else if (canDropStrayDuplicateCloser(text, i, ch, stack, lastSigChar, droppedMismatchedCount)) {
+                droppedMismatchedCount = 1;
+                sawStrayCloser = true;
+            } else {
+                return -1;
+            }
+        } else if (!isJsonWhitespace(ch)) {
+            if (ch === ',') {
+                let j = i + 1;
+                while (j < text.length && isJsonWhitespace(text[j])) j++;
+                if (j < text.length && (text[j] === '}' || text[j] === ']')) {
+                    continue;
+                }
+            }
+            lastSigChar = ch;
+            droppedMismatchedCount = 0;
+        }
+    }
+    return -1;
+}
+
 const DANGEROUS_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function normalizeSchemaKeyName(key) {
@@ -101,7 +172,11 @@ export function normalizeFactDedupKey(text) {
  *   3) Duplicate colons (`"k": : "v"`, outside strings)
  *   4) 1–2 stray unquoted identifier tokens immediately between `:` and `"`, `{`, or `[`
  *      (e.g. `"fact_text": a "Adventurer told..."`, `"temp_id": a"new_4"`, outside strings)
- * Never fabricates missing closing braces/quotes or alters valid JSON escape sequences.
+ *   5) A single stray duplicate closing delimiter (`]` when enclosing container expects `}`,
+ *      or `}` when enclosing container expects `]`) immediately following a matching closer
+ *      and preceding `,`, `}`, or `]` (e.g. `"new_edges":[...}]],"supersede_edges":[...]}`)
+ * Never fabricates missing closing braces/quotes, silently re-parents swapped delimiters,
+ * or alters valid JSON escape sequences / string literals.
  */
 function repairMinorJsonSyntaxGlitches(text) {
     const src = String(text ?? '');
@@ -112,8 +187,11 @@ function repairMinorJsonSyntaxGlitches(text) {
     let escaped = false;
     let repaired = false;
     const len = src.length;
+    const stack = [];
+    let lastSigChar = '';
+    let droppedMismatchedCount = 0;
 
-    const isWs = c => c === ' ' || c === '\t' || c === '\r' || c === '\n';
+    const isWs = isJsonWhitespace;
     const isIdentStart = c => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c === '_';
     const isIdentPart = c => isIdentStart(c) || (c >= '0' && c <= '9') || c === '-';
     const isValidJsonEscape = c => c === '"' || c === '\\' || c === '/' || c === 'b'
@@ -137,6 +215,8 @@ function repairMinorJsonSyntaxGlitches(text) {
                 out += ch;
                 if (ch === '"') {
                     inString = false;
+                    lastSigChar = '"';
+                    droppedMismatchedCount = 0;
                 }
             }
             continue;
@@ -148,6 +228,33 @@ function repairMinorJsonSyntaxGlitches(text) {
             continue;
         }
 
+        if (ch === '{' || ch === '[') {
+            stack.push(ch === '{' ? '}' : ']');
+            lastSigChar = ch;
+            droppedMismatchedCount = 0;
+            out += ch;
+            continue;
+        }
+
+        if (ch === '}' || ch === ']') {
+            if (stack.length > 0 && stack[stack.length - 1] === ch) {
+                stack.pop();
+                lastSigChar = ch;
+                droppedMismatchedCount = 0;
+                out += ch;
+                continue;
+            }
+            if (canDropStrayDuplicateCloser(src, i, ch, stack, lastSigChar, droppedMismatchedCount)) {
+                repaired = true;
+                droppedMismatchedCount = 1;
+                continue;
+            }
+            lastSigChar = ch;
+            droppedMismatchedCount = 0;
+            out += ch;
+            continue;
+        }
+
         if (ch === ',') {
             let j = i + 1;
             while (j < len && isWs(src[j])) j++;
@@ -155,11 +262,15 @@ function repairMinorJsonSyntaxGlitches(text) {
                 repaired = true;
                 continue;
             }
+            lastSigChar = ',';
+            droppedMismatchedCount = 0;
             out += ch;
             continue;
         }
 
         if (ch === ':') {
+            lastSigChar = ':';
+            droppedMismatchedCount = 0;
             out += ':';
             let j = i + 1;
             while (j < len && isWs(src[j])) j++;
@@ -206,6 +317,10 @@ function repairMinorJsonSyntaxGlitches(text) {
             continue;
         }
 
+        if (!isWs(ch)) {
+            lastSigChar = ch;
+            droppedMismatchedCount = 0;
+        }
         out += ch;
     }
 
@@ -550,7 +665,13 @@ export function tryExtractDeltaObjectFromSegment(segment) {
         if (ch !== '{' && ch !== '[') continue;
         sawCandidate = true;
         steps += 1;
-        const end = findBalancedJsonSpanLocal(trimmed, i, scanBudget);
+        let end = findBalancedJsonSpanLocal(trimmed, i, scanBudget);
+        if (end <= i && (ch === '{' || ch === '[')) {
+            const repairedEnd = findBalancedJsonSpanWithStrayCloser(trimmed, i, scanBudget);
+            if (repairedEnd > i) {
+                end = repairedEnd;
+            }
+        }
         if (end <= i) {
             if (
                 (ch === '{' && /^\{\s*"[^"\r\n]+"\s*:/.test(trimmed.slice(i, i + 160)))

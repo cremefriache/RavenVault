@@ -66,10 +66,759 @@ import {
     UPDATABLE_THREAD_STATUS_SET,
 } from './prompts.mjs';
 
+const PLIST_RECORD_LINE_RE = /^[ \t]*(M|E|S|U|BF):(?:[ \t]*(.*))?$/;
+const PLIST_ANY_LINE_DETECTOR_RE = /^[ \t]*(?:M|E|S|U|BF):(?:[ \t]|$)/m;
+const PLIST_EMPTY_TOKEN_RE = /^(?:NONE|EMPTY)\.?$/i;
+const PLIST_FACT_MARKER_RE = /^(?:f|fact):[ \t]*(.*)$/i;
+const PLIST_JSON_ROOT_LINE_RE = /^[ \t]*(?:\{\s*(?:"|\})|\[\s*(?:\{|\]))/m;
+const PLIST_JSON_FENCE_RE = /```json(?=[ \t\r\n{\[])/i;
+const PLIST_OPT_KV_PREFIX_RE = /^(?:id|m|st|arc|cb|do|tr|loc|ep)=/i;
+const PLIST_REASONING_OPEN_TAG_RE = /<(?:\|channel>thought\b|(?:think|thought|thinking|reasoning)>)/i;
+const PLIST_FINITE_NUM_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+const PLIST_VIS_ALIASES = Object.freeze({
+    pub: 'public',
+    public: 'public',
+    sl: 'scene_local',
+    local: 'scene_local',
+    scene_local: 'scene_local',
+    'scene-local': 'scene_local',
+    sec: 'secret',
+    secret: 'secret',
+});
+
+const PLIST_KIND_ALIASES = Object.freeze({
+    state: 'state',
+    event: 'event',
+    plot: 'plot_thread',
+    plot_thread: 'plot_thread',
+    'plot-thread': 'plot_thread',
+    rel: 'relationship',
+    relationship: 'relationship',
+    bel: 'belief',
+    belief: 'belief',
+});
+
+const PLIST_THREAD_STATUS_ALIASES = Object.freeze({
+    o: 'open',
+    open: 'open',
+    p: 'progressed',
+    prog: 'progressed',
+    progressed: 'progressed',
+    r: 'resolved',
+    res: 'resolved',
+    resolved: 'resolved',
+    a: 'abandoned',
+    abnd: 'abandoned',
+    abandoned: 'abandoned',
+    none: 'none',
+});
+
+const PLIST_EPISTEMIC_ALIASES = Object.freeze({
+    dw: 'direct_witness',
+    direct_witness: 'direct_witness',
+    'direct-witness': 'direct_witness',
+    ps: 'present_in_scene',
+    present_in_scene: 'present_in_scene',
+    'present-in-scene': 'present_in_scene',
+    tb: 'told_by',
+    told_by: 'told_by',
+    'told-by': 'told_by',
+    fb: 'false_belief',
+    false_belief: 'false_belief',
+    'false-belief': 'false_belief',
+});
+
+const PLIST_SUP_REASON_ALIASES = Object.freeze({
+    sup: 'superseded',
+    superseded: 'superseded',
+    con: 'contradicted',
+    contradicted: 'contradicted',
+    res: 'resolved',
+    resolved: 'resolved',
+    consolidated: 'consolidated',
+    manual: 'manual',
+});
+
+function splitEscapedRaw(text, delimiter) {
+    const src = String(text ?? '');
+    const parts = [];
+    let start = 0;
+    let i = 0;
+    while (i < src.length) {
+        const ch = src[i];
+        if (ch === '\\' && i + 1 < src.length && (src[i + 1] === delimiter || src[i + 1] === '\\')) {
+            i += 2;
+            continue;
+        }
+        if (ch === delimiter) {
+            parts.push(src.slice(start, i));
+            start = i + 1;
+        }
+        i += 1;
+    }
+    parts.push(src.slice(start));
+    return parts;
+}
+
+function unescapeDelimitedToken(text, escapedChars) {
+    const src = String(text ?? '');
+    let out = '';
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === '\\' && i + 1 < src.length && escapedChars.has(src[i + 1])) {
+            out += src[i + 1];
+            i += 1;
+            continue;
+        }
+        out += ch;
+    }
+    return out;
+}
+
+const PIPE_ESCAPE_CHARS = new Set(['|', '\\']);
+const COMMA_PIPE_ESCAPE_CHARS = new Set([',', '|', '\\']);
+const EP_ESCAPE_CHARS = new Set([';', ':', '@', '|', '\\']);
+
+function findFirstUnescapedChar(text, targetChar, fromIdx = 0) {
+    const src = String(text ?? '');
+    for (let i = fromIdx; i < src.length; i++) {
+        const ch = src[i];
+        if (ch === '\\' && i + 1 < src.length && (src[i + 1] === targetChar || src[i + 1] === '\\')) {
+            i += 1;
+            continue;
+        }
+        if (ch === targetChar) return i;
+    }
+    return -1;
+}
+
+function stripPlistCodeFences(text) {
+    const src = String(text ?? '').trim();
+    if (!src.includes('```')) return { text: src, warnings: [] };
+    const warnings = [];
+    const lines = src.split('\n');
+    const out = [];
+    let inFence = false;
+    let fenceLang = '';
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const openMatch = /^[ \t]*```([a-zA-Z0-9_-]*)[ \t]*$/.exec(line);
+        if (openMatch) {
+            if (!inFence) {
+                inFence = true;
+                fenceLang = (openMatch[1] || '').toLowerCase();
+                continue;
+            }
+            if (!openMatch[1]) {
+                inFence = false;
+                fenceLang = '';
+                continue;
+            }
+        }
+        if (inFence && fenceLang === 'json') {
+            continue;
+        }
+        out.push(line);
+    }
+    if (inFence) {
+        warnings.push('Stripped unclosed markdown fence from PList extraction reply.');
+    }
+    return { text: out.join('\n').trim(), warnings };
+}
+
+function parsePlistEpistemics(rawEpVal, warnings, lineNo) {
+    const out = [];
+    const entries = splitEscapedRaw(rawEpVal, ';');
+    for (const rawEntry of entries) {
+        const trimmed = rawEntry.trim();
+        if (!trimmed) continue;
+
+        const colonPositions = [];
+        for (let i = 0; i < trimmed.length; i++) {
+            const ch = trimmed[i];
+            if (ch === '\\' && i + 1 < trimmed.length && EP_ESCAPE_CHARS.has(trimmed[i + 1])) {
+                i += 1;
+                continue;
+            }
+            if (ch === ':') colonPositions.push(i);
+        }
+        if (colonPositions.length === 0) {
+            warnings.push(`Dropped malformed PList ep= entry "${trimmed}" on line ${lineNo}: missing ":state".`);
+            continue;
+        }
+
+        let chosenColon = colonPositions[colonPositions.length - 1];
+        for (let c = colonPositions.length - 1; c >= 0; c--) {
+            const pos = colonPositions[c];
+            const tail = trimmed.slice(pos + 1);
+            const atIdx = findFirstUnescapedChar(tail, '@');
+            const candidateState = (atIdx === -1 ? tail : tail.slice(0, atIdx)).trim().toLowerCase();
+            if (Object.prototype.hasOwnProperty.call(PLIST_EPISTEMIC_ALIASES, candidateState)) {
+                chosenColon = pos;
+                break;
+            }
+        }
+
+        const holderRaw = unescapeDelimitedToken(trimmed.slice(0, chosenColon).trim(), EP_ESCAPE_CHARS).trim();
+        const stateAndSrc = trimmed.slice(chosenColon + 1);
+        const atIdx = findFirstUnescapedChar(stateAndSrc, '@');
+        const stateToken = (atIdx === -1 ? stateAndSrc : stateAndSrc.slice(0, atIdx)).trim().toLowerCase();
+        const sourceRaw = atIdx === -1
+            ? ''
+            : unescapeDelimitedToken(stateAndSrc.slice(atIdx + 1).trim(), EP_ESCAPE_CHARS).trim();
+        const epistemicState = Object.prototype.hasOwnProperty.call(PLIST_EPISTEMIC_ALIASES, stateToken)
+            ? PLIST_EPISTEMIC_ALIASES[stateToken]
+            : stateToken;
+
+        const epObj = {
+            holder: holderRaw,
+            epistemic_state: epistemicState,
+        };
+        if (sourceRaw) {
+            epObj.source_entity = sourceRaw;
+        }
+        out.push(epObj);
+    }
+    return out;
+}
+
+function isPlistVisAlias(token) {
+    return Object.prototype.hasOwnProperty.call(PLIST_VIS_ALIASES, token);
+}
+
+function isPlistKindAlias(token) {
+    return Object.prototype.hasOwnProperty.call(PLIST_KIND_ALIASES, token);
+}
+
+function isOmittedVisPrefix(field0, field1) {
+    const f0 = unescapeDelimitedToken(String(field0 ?? '').trim(), PIPE_ESCAPE_CHARS).toLowerCase();
+    const f1 = unescapeDelimitedToken(String(field1 ?? '').trim(), PIPE_ESCAPE_CHARS).trim();
+    return isPlistKindAlias(f0) && !isPlistVisAlias(f0) && PLIST_FINITE_NUM_RE.test(f1);
+}
+
+function parsePlistEdgeLine(rest, warnings, lineNo) {
+    // Scan pipe-separated slots 0..5 (`vis | kind | sal | subject | predicate | object`),
+    // or 0..4 when `vis` was omitted (`kind | sal | subject | predicate | object`),
+    // then optional `| k=v` slots until the FIRST `| f:` (or `| fact:`, case-insensitive),
+    // after which all remaining characters on the line belong verbatim to `fact_text` (no escaping!).
+    const fields = [];
+    let factText = null;
+    let i = 0;
+    let fieldStart = 0;
+
+    while (i <= rest.length) {
+        const atEnd = i === rest.length;
+        const ch = atEnd ? '' : rest[i];
+        if (!atEnd && ch === '\\' && i + 1 < rest.length && PIPE_ESCAPE_CHARS.has(rest[i + 1])) {
+            i += 2;
+            continue;
+        }
+        if (atEnd || ch === '|') {
+            const rawField = rest.slice(fieldStart, i);
+            const canCheckFactMarker = fields.length >= 6
+                || (fields.length === 5 && isOmittedVisPrefix(fields[0], fields[1]));
+            if (canCheckFactMarker) {
+                const trimmedField = rawField.trim();
+                const factMatch = PLIST_FACT_MARKER_RE.exec(trimmedField);
+                if (factMatch) {
+                    const leadingWsLen = rawField.length - rawField.trimStart().length;
+                    const markerLen = rawField.slice(leadingWsLen).indexOf(':') + 1;
+                    factText = rest.slice(fieldStart + leadingWsLen + markerLen).trim();
+                    break;
+                }
+            }
+            fields.push(rawField);
+            if (atEnd) break;
+            fieldStart = i + 1;
+        }
+        i += 1;
+    }
+
+    if (fields.length < 5 || factText === null) {
+        warnings.push(`Dropped malformed/truncated PList E: line ${lineNo}: expected 6 fields and "| f: <fact_text>".`);
+        return null;
+    }
+    if (!factText) {
+        warnings.push(`Dropped PList E: line ${lineNo}: empty fact_text after "| f:".`);
+        return null;
+    }
+
+    const rawF0 = unescapeDelimitedToken(fields[0].trim(), PIPE_ESCAPE_CHARS).toLowerCase();
+    const rawF1 = unescapeDelimitedToken(fields[1].trim(), PIPE_ESCAPE_CHARS).toLowerCase();
+    const rawF2 = unescapeDelimitedToken(fields[2].trim(), PIPE_ESCAPE_CHARS).trim();
+
+    if (isPlistKindAlias(rawF0) && !isPlistVisAlias(rawF0)) {
+        if (isPlistVisAlias(rawF1)) {
+            const tmp = fields[0];
+            fields[0] = fields[1];
+            fields[1] = tmp;
+            warnings.push(`Swapped inverted PList E: columns "${rawF0} | ${rawF1}" on line ${lineNo}.`);
+        } else if (PLIST_FINITE_NUM_RE.test(rawF1)) {
+            fields.unshift('secret');
+            warnings.push(`Detected omitted visibility column on PList E: line ${lineNo} ("${rawF0} | ${rawF1}"); defaulted fail-closed to "secret".`);
+        } else {
+            warnings.push(`Dropped misaligned PList E: line ${lineNo}: "${rawF0} | ${rawF1} | ${rawF2}" does not align with "vis | kind | sal".`);
+            return null;
+        }
+    }
+
+    if (fields.length < 6) {
+        warnings.push(`Dropped malformed/truncated PList E: line ${lineNo}: expected 6 fields and "| f: <fact_text>".`);
+        return null;
+    }
+
+    const visToken = unescapeDelimitedToken(fields[0].trim(), PIPE_ESCAPE_CHARS).toLowerCase();
+    const kindToken = unescapeDelimitedToken(fields[1].trim(), PIPE_ESCAPE_CHARS).toLowerCase();
+    const salRaw = unescapeDelimitedToken(fields[2].trim(), PIPE_ESCAPE_CHARS).trim();
+    const subject = unescapeDelimitedToken(fields[3].trim(), PIPE_ESCAPE_CHARS).trim();
+    const predicate = unescapeDelimitedToken(fields[4].trim(), PIPE_ESCAPE_CHARS).trim();
+    const rawObjField = fields[5].trim();
+    let object = unescapeDelimitedToken(rawObjField, PIPE_ESCAPE_CHARS).trim();
+    let kvStartIdx = 6;
+    if (PLIST_OPT_KV_PREFIX_RE.test(rawObjField)) {
+        warnings.push(`Detected omitted empty object column before "${truncateSurrogateSafe(rawObjField, 32)}" on PList E: line ${lineNo}; treated object as empty and parsed as option.`);
+        object = '';
+        kvStartIdx = 5;
+    }
+
+    const edge = {
+        visibility: visToken === ''
+            ? 'public'
+            : (isPlistVisAlias(visToken)
+                ? PLIST_VIS_ALIASES[visToken]
+                : visToken),
+        edge_kind: kindToken === ''
+            ? undefined
+            : (isPlistKindAlias(kindToken)
+                ? PLIST_KIND_ALIASES[kindToken]
+                : kindToken),
+        subject,
+        predicate,
+        object,
+        fact_text: factText,
+        epistemics: [],
+    };
+    if (salRaw !== '') {
+        const parsedSal = Number(salRaw);
+        edge.base_salience = Number.isFinite(parsedSal) ? parsedSal : salRaw;
+    }
+
+    for (let fIdx = kvStartIdx; fIdx < fields.length; fIdx++) {
+        const tok = fields[fIdx].trim();
+        if (!tok) continue;
+        const eqIdx = tok.indexOf('=');
+        if (eqIdx <= 0) {
+            warnings.push(`Ignored malformed PList E: option "${tok}" on line ${lineNo}: expected "key=value".`);
+            continue;
+        }
+        const key = tok.slice(0, eqIdx).trim().toLowerCase();
+        const rawVal = tok.slice(eqIdx + 1).trim();
+        const val = unescapeDelimitedToken(rawVal, PIPE_ESCAPE_CHARS).trim();
+        switch (key) {
+            case 'id':
+                if (val) edge.temp_id = val;
+                break;
+            case 'm':
+                if (val !== '') {
+                    const parsedMes = Number(val);
+                    edge.source_mes_id = Number.isFinite(parsedMes) ? parsedMes : val;
+                }
+                break;
+            case 'st': {
+                const stLower = val.toLowerCase();
+                if (stLower) {
+                    edge.thread_status = Object.prototype.hasOwnProperty.call(PLIST_THREAD_STATUS_ALIASES, stLower)
+                        ? PLIST_THREAD_STATUS_ALIASES[stLower]
+                        : val;
+                }
+                break;
+            }
+            case 'arc':
+                if (val) edge.arc_id = val;
+                break;
+            case 'cb':
+                if (val) edge.caused_by = val;
+                break;
+            case 'do':
+                if (val !== '') {
+                    const parsedDo = Number(val);
+                    edge.day_offset = Number.isFinite(parsedDo) ? parsedDo : val;
+                }
+                break;
+            case 'tr':
+                if (val) edge.event_time_ref = val;
+                break;
+            case 'loc':
+                if (val) edge.scene_location = val;
+                break;
+            case 'ep':
+                if (rawVal) {
+                    edge.epistemics.push(...parsePlistEpistemics(rawVal, warnings, lineNo));
+                }
+                break;
+            default:
+                warnings.push(`Ignored unknown PList E: option "${key}" on line ${lineNo}.`);
+                break;
+        }
+    }
+
+    return edge;
+}
+
+/**
+ * Parses bracket-free 1-line-per-record PList extraction lines (`M:`/`E:`/`BF:`/`S:`/`U:` or `NONE`).
+ * Preserves partial-line survival (valid lines commit while malformed/truncated lines warn & drop)
+ * and keeps `fact_text` and `believed_fact` verbatim after their final markers.
+ */
+export function parsePlistExtractionLines(rawText, { finishReason = '' } = {}) {
+    const warnings = [];
+    const fenced = stripPlistCodeFences(rawText);
+    warnings.push(...fenced.warnings);
+    const cleaned = fenced.text;
+    if (!cleaned) {
+        return { ok: false, error: 'Empty PList extraction reply.', warnings };
+    }
+
+    if (PLIST_EMPTY_TOKEN_RE.test(cleaned)) {
+        return {
+            ok: true,
+            value: {
+                story_time_label: '',
+                days_elapsed: 0,
+                time_skip_unspecified: false,
+                scene_location: '',
+                present_characters: [],
+                new_edges: [],
+                supersede_edges: [],
+                thread_updates: [],
+            },
+            warnings,
+        };
+    }
+
+    const lines = cleaned.split('\n');
+    const isLengthTruncated = String(finishReason ?? '').trim().toLowerCase() === 'length';
+    const hasTrailingNewline = /\r?\n[ \t]*$/.test(String(rawText ?? ''));
+    let activeLineEnd = lines.length;
+    if (isLengthTruncated && !hasTrailingNewline) {
+        while (activeLineEnd > 0 && !lines[activeLineEnd - 1].trim()) {
+            activeLineEnd -= 1;
+        }
+        if (activeLineEnd > 0) {
+            warnings.push(`Dropped truncated trailing PList line ${activeLineEnd} (finish_reason=length).`);
+            activeLineEnd -= 1;
+        }
+    }
+
+    const delta = {
+        story_time_label: '',
+        days_elapsed: 0,
+        time_skip_unspecified: false,
+        scene_location: '',
+        present_characters: [],
+        new_edges: [],
+        supersede_edges: [],
+        thread_updates: [],
+    };
+    let validRecordCount = 0;
+    let lastParsedEdge = null;
+    let seenMeta = false;
+
+    for (let idx = 0; idx < activeLineEnd; idx++) {
+        const lineNo = idx + 1;
+        const line = lines[idx];
+        if (!line.trim()) continue;
+        const match = PLIST_RECORD_LINE_RE.exec(line);
+        if (!match) {
+            warnings.push(`Ignored unrecognized PList line ${lineNo}: "${truncateSurrogateSafe(line.trim(), 80)}".`);
+            lastParsedEdge = null;
+            continue;
+        }
+        const tag = match[1];
+        const rest = String(match[2] ?? '').trim();
+
+        if (tag === 'M') {
+            lastParsedEdge = null;
+            if (!rest) {
+                warnings.push(`Dropped empty PList M: line ${lineNo}.`);
+                continue;
+            }
+            const parts = splitEscapedRaw(rest, '|').map(p => p.trim());
+            const timeLabel = unescapeDelimitedToken(parts[0] || '', PIPE_ESCAPE_CHARS).trim();
+            const sceneLoc = parts.length > 1 ? unescapeDelimitedToken(parts[1], PIPE_ESCAPE_CHARS).trim() : '';
+            if (timeLabel) delta.story_time_label = timeLabel;
+            if (sceneLoc) delta.scene_location = sceneLoc;
+
+            let kvStartIdx = 3;
+            if (parts.length > 2 && parts[2]) {
+                if (/^(?:de|tsu|pc)=|^(?:f|fact):/i.test(parts[2])) {
+                    kvStartIdx = 2;
+                } else {
+                    const chars = splitEscapedRaw(parts[2], ',')
+                        .map(c => unescapeDelimitedToken(c.trim(), COMMA_PIPE_ESCAPE_CHARS).trim())
+                        .filter(Boolean);
+                    delta.present_characters.push(...chars);
+                }
+            }
+            for (let pIdx = kvStartIdx; pIdx < parts.length; pIdx++) {
+                const tok = parts[pIdx];
+                if (!tok) continue;
+                if (/^(?:f|fact):/i.test(tok)) {
+                    warnings.push(`Ignored stray "| f:" field on PList M: line ${lineNo} (M: accepts metadata only, never a fact summary).`);
+                    continue;
+                }
+                const eqIdx = tok.indexOf('=');
+                if (eqIdx <= 0) {
+                    warnings.push(`Ignored malformed PList M: option "${tok}" on line ${lineNo}.`);
+                    continue;
+                }
+                const key = tok.slice(0, eqIdx).trim().toLowerCase();
+                const rawVal = tok.slice(eqIdx + 1).trim();
+                const val = unescapeDelimitedToken(rawVal, PIPE_ESCAPE_CHARS).trim();
+                if (key === 'de') {
+                    const parsedDays = Number(val);
+                    const daysVal = (val !== '' && Number.isFinite(parsedDays)) ? parsedDays : val;
+                    if (typeof daysVal === 'number' && daysVal > 0) {
+                        if (seenMeta && delta.time_skip_unspecified) {
+                            delta.time_skip_unspecified = false;
+                            delta.days_elapsed = daysVal;
+                        } else if (seenMeta) {
+                            delta.days_elapsed = (typeof delta.days_elapsed === 'number' ? delta.days_elapsed : 0) + daysVal;
+                        } else {
+                            delta.days_elapsed = daysVal;
+                        }
+                    } else if (!seenMeta || delta.days_elapsed === 0) {
+                        delta.days_elapsed = daysVal;
+                    }
+                } else if (key === 'tsu') {
+                    const low = val.toLowerCase();
+                    if (low === '1' || low === 'true') {
+                        delta.time_skip_unspecified = true;
+                        delta.days_elapsed = 0;
+                    } else if (low === '0' || low === 'false') {
+                        delta.time_skip_unspecified = false;
+                    } else {
+                        delta.time_skip_unspecified = val;
+                    }
+                } else if (key === 'pc') {
+                    const chars = splitEscapedRaw(rawVal, ',')
+                        .map(c => unescapeDelimitedToken(c.trim(), COMMA_PIPE_ESCAPE_CHARS).trim())
+                        .filter(Boolean);
+                    delta.present_characters.push(...chars);
+                } else {
+                    warnings.push(`Ignored unknown PList M: option "${key}" on line ${lineNo}.`);
+                }
+            }
+            seenMeta = true;
+            validRecordCount += 1;
+            continue;
+        }
+
+        if (tag === 'E') {
+            const edge = parsePlistEdgeLine(rest, warnings, lineNo);
+            if (!edge) {
+                lastParsedEdge = null;
+                continue;
+            }
+            delta.new_edges.push(edge);
+            lastParsedEdge = edge;
+            validRecordCount += 1;
+            continue;
+        }
+
+        if (tag === 'BF') {
+            if (!lastParsedEdge) {
+                warnings.push(`Dropped orphan PList BF: line ${lineNo}: must immediately follow a valid E: line.`);
+                continue;
+            }
+            const sepIdx = findFirstUnescapedChar(rest, '|');
+            if (sepIdx === -1) {
+                warnings.push(`Dropped malformed PList BF: line ${lineNo}: missing "|" delimiter.`);
+                continue;
+            }
+            const holderRaw = unescapeDelimitedToken(rest.slice(0, sepIdx).trim(), PIPE_ESCAPE_CHARS).trim();
+            const believedFact = rest.slice(sepIdx + 1).trim();
+            if (!holderRaw || !believedFact) {
+                warnings.push(`Dropped malformed PList BF: line ${lineNo}: empty holder or believed_fact.`);
+                continue;
+            }
+            const holderKey = normalizeLookupKey(holderRaw);
+            const targetEp = lastParsedEdge.epistemics.find(
+                ep => normalizeLookupKey(ep.holder) === holderKey,
+            );
+            if (!targetEp) {
+                if (lastParsedEdge.epistemics.length >= MAX_EPISTEMICS_PER_EDGE) {
+                    warnings.push(`Dropped PList BF: line ${lineNo} for "${holderRaw}": preceding E: edge already at epistemic cap (${MAX_EPISTEMICS_PER_EDGE}).`);
+                    continue;
+                }
+                // Zero-secret-leak rescue: `false_belief` is excluded from TRUTH_EPISTEMIC_STATES across
+                // `core/episodic-ledger/{epistemic,query}.mjs` (redacts truth factText, eventTime, relativeAge,
+                // dot-products, and entityDf). Rescue strictly when Holder is omitted from ep=, believed_fact
+                // is non-empty, and BF: immediately follows a valid E: line — never overwrite dw/ps/tb.
+                lastParsedEdge.epistemics.push({
+                    holder: holderRaw,
+                    epistemic_state: 'false_belief',
+                    believed_fact: believedFact,
+                });
+                warnings.push(`Rescued PList BF: line ${lineNo} for unlisted holder "${holderRaw}" as false_belief (declare "${holderRaw}:fb" in ep=).`);
+                continue;
+            }
+            if (targetEp.epistemic_state !== 'false_belief') {
+                warnings.push(`Ignored PList BF: line ${lineNo} for "${holderRaw}": epistemic_state is "${targetEp.epistemic_state}", not "false_belief".`);
+                continue;
+            }
+            if (targetEp.believed_fact) {
+                warnings.push(`Replaced duplicate PList BF: line ${lineNo} for "${holderRaw}".`);
+            }
+            targetEp.believed_fact = believedFact;
+            continue;
+        }
+
+        if (tag === 'S') {
+            lastParsedEdge = null;
+            const parts = splitEscapedRaw(rest, '|').map(p => unescapeDelimitedToken(p.trim(), PIPE_ESCAPE_CHARS).trim());
+            const edgeId = parts[0] || '';
+            if (!edgeId) {
+                warnings.push(`Dropped malformed PList S: line ${lineNo}: missing edge_id.`);
+                continue;
+            }
+            const sup = { edge_id: edgeId };
+            if (parts.length > 1 && parts[1]) {
+                sup.superseded_by = parts[1];
+            }
+            if (parts.length > 2 && parts[2]) {
+                const reasonLow = parts[2].toLowerCase();
+                sup.reason = Object.prototype.hasOwnProperty.call(PLIST_SUP_REASON_ALIASES, reasonLow)
+                    ? PLIST_SUP_REASON_ALIASES[reasonLow]
+                    : parts[2];
+            }
+            if (parts.length > 3 && parts.slice(3).some(Boolean)) {
+                warnings.push(`Ignored extra trailing field(s) on PList S: line ${lineNo}.`);
+            }
+            delta.supersede_edges.push(sup);
+            validRecordCount += 1;
+            continue;
+        }
+
+        if (tag === 'U') {
+            lastParsedEdge = null;
+            const parts = splitEscapedRaw(rest, '|').map(p => unescapeDelimitedToken(p.trim(), PIPE_ESCAPE_CHARS).trim());
+            const edgeId = parts[0] || '';
+            const statusRaw = parts[1] || '';
+            if (!edgeId || !statusRaw) {
+                warnings.push(`Dropped malformed PList U: line ${lineNo}: expected "edge_id | thread_status".`);
+                continue;
+            }
+            const statusLow = statusRaw.toLowerCase();
+            const tu = {
+                edge_id: edgeId,
+                thread_status: Object.prototype.hasOwnProperty.call(PLIST_THREAD_STATUS_ALIASES, statusLow)
+                    ? PLIST_THREAD_STATUS_ALIASES[statusLow]
+                    : statusRaw,
+            };
+            if (parts.length > 2 && parts[2]) {
+                tu.caused_by = parts[2];
+            }
+            if (parts.length > 3 && parts.slice(3).some(Boolean)) {
+                warnings.push(`Ignored extra trailing field(s) on PList U: line ${lineNo}.`);
+            }
+            delta.thread_updates.push(tu);
+            validRecordCount += 1;
+        }
+    }
+
+    if (validRecordCount === 0) {
+        return {
+            ok: false,
+            error: 'No valid PList delta records found in extraction reply.',
+            warnings,
+        };
+    }
+
+    return { ok: true, value: delta, warnings };
+}
+
+function looksLikeJsonPayload(effectiveText) {
+    const trimmed = String(effectiveText ?? '').trim();
+    if (!trimmed) return false;
+    if (PLIST_JSON_FENCE_RE.test(trimmed)) return true;
+    return /^[\{\[]/.test(trimmed);
+}
+
+function shouldParseAsPlist(effectiveText, wireFormat) {
+    const mode = String(wireFormat ?? 'auto').trim().toLowerCase();
+    if (mode === 'json') return false;
+    if (looksLikeJsonPayload(effectiveText)) return false;
+    if (mode === 'plist') return true;
+    const unfenced = stripPlistCodeFences(String(effectiveText ?? '').trim()).text;
+    if (!unfenced) return false;
+    if (PLIST_EMPTY_TOKEN_RE.test(unfenced)) return true;
+    if (PLIST_JSON_ROOT_LINE_RE.test(unfenced)) return false;
+    return PLIST_ANY_LINE_DETECTOR_RE.test(unfenced);
+}
+
+function extractPlistNonVerbatimLinePortion(line) {
+    const match = PLIST_RECORD_LINE_RE.exec(line);
+    if (!match) return line;
+    const tag = match[1];
+    const rest = String(match[2] ?? '');
+    if (tag === 'BF') {
+        const sepIdx = findFirstUnescapedChar(rest, '|');
+        return sepIdx === -1 ? rest : rest.slice(0, sepIdx);
+    }
+    if (tag === 'E') {
+        let fieldCount = 0;
+        let i = 0;
+        let fieldStart = 0;
+        let omittedVis = false;
+        let f0 = '';
+        while (i <= rest.length) {
+            const atEnd = i === rest.length;
+            const ch = atEnd ? '' : rest[i];
+            if (!atEnd && ch === '\\' && i + 1 < rest.length && PIPE_ESCAPE_CHARS.has(rest[i + 1])) {
+                i += 2;
+                continue;
+            }
+            if (atEnd || ch === '|') {
+                const rawField = rest.slice(fieldStart, i);
+                if (fieldCount === 0) f0 = rawField;
+                else if (fieldCount === 1) omittedVis = isOmittedVisPrefix(f0, rawField);
+                if (fieldCount >= 6 || (fieldCount === 5 && omittedVis)) {
+                    if (PLIST_FACT_MARKER_RE.test(rawField.trim())) {
+                        return rest.slice(0, fieldStart);
+                    }
+                }
+                fieldCount += 1;
+                if (atEnd) break;
+                fieldStart = i + 1;
+            }
+            i += 1;
+        }
+    }
+    return line;
+}
+
+function hasUnclosedReasoningTagForPlist(text) {
+    const unfenced = stripPlistCodeFences(String(text ?? '').trim()).text;
+    if (!unfenced || !PLIST_REASONING_OPEN_TAG_RE.test(unfenced)) return false;
+    const lines = unfenced.split('\n');
+    for (const line of lines) {
+        if (!line.trim()) continue;
+        const prefixToScan = extractPlistNonVerbatimLinePortion(line);
+        if (PLIST_REASONING_OPEN_TAG_RE.test(prefixToScan)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /**
  * Parses and strictly validates an LLM extraction reply against the `v2` delta schema.
- * Tolerates `<think>` / `<|channel>thought` blocks and markdown JSON fences, but rejects
- * oversized (>100KB -> 413) or malformed / non-object output (`{ ok: false, error, statusCode: 502 }`).
+ * Dual-mode: accepts BOTH canonical JSON (100% backward-compatible) AND bracket-free
+ * PList lines (`M:`/`E:`/`BF:`/`S:`/`U:` or `NONE`). Tolerates `<think>` / `<|channel>thought`
+ * blocks and markdown fences, but rejects oversized (>100KB -> 413) or malformed / non-object
+ * output (`{ ok: false, error, statusCode: 502 }`).
  * Never throws uncaught exceptions or admits junk into the ledger.
  */
 export function parseAndValidateExtractionDelta(rawReply, {
@@ -81,6 +830,8 @@ export function parseAndValidateExtractionDelta(rawReply, {
     storyTimeHint = '',
     currentClock = DEFAULT_NARRATIVE_CLOCK,
     promptHandleMap = null,
+    wireFormat = 'auto',
+    finishReason = '',
 } = {}) {
     if (typeof rawReply !== 'string') {
         return {
@@ -145,7 +896,7 @@ export function parseAndValidateExtractionDelta(rawReply, {
         }
         return false;
     };
-    while (!/^\s*(?:[\{\[]|```)/.test(effectiveText)) {
+    while (!/^\s*(?:[\{\[]|```|(?:M|E|S|U|BF):(?:[ \t]|$))/.test(effectiveText)) {
         const closeMatch = orphanClosingRe.exec(effectiveText);
         if (!closeMatch) break;
         if (isOrphanClosingInsideLeadingJson(effectiveText, closeMatch.index)) break;
@@ -162,9 +913,14 @@ export function parseAndValidateExtractionDelta(rawReply, {
     }
 
     // If the model opened a reasoning block (`<|channel>thought`, `<think>`, `<thought>`, etc.)
-    // anywhere outside JSON and hit `max_tokens` before closing it, NEVER pluck draft JSON
-    // snippets out of the unfinished thought block — fail cleanly with HTTP 502 (H3).
-    if (hasUnclosedReasoningTagOutsideJson(effectiveText)) {
+    // anywhere outside JSON (or outside PList verbatim `| f:` / `BF:` tails) and hit `max_tokens`
+    // before closing it, NEVER pluck draft snippets out of the unfinished thought block — fail
+    // cleanly with HTTP 502 (H3).
+    const parseAsPlist = shouldParseAsPlist(effectiveText, wireFormat);
+    const hasUnclosedReasoning = parseAsPlist
+        ? hasUnclosedReasoningTagForPlist(effectiveText)
+        : hasUnclosedReasoningTagOutsideJson(effectiveText);
+    if (hasUnclosedReasoning) {
         return {
             ok: false,
             error: 'Extraction reply was truncated inside a reasoning block before outputting JSON (increase response length or lower reasoning effort).',
@@ -354,13 +1110,35 @@ export function parseAndValidateExtractionDelta(rawReply, {
         return { ok: false, malformed: true, sawCandidate, truncatedJson: sawTruncated };
     };
 
-    const attempt = extractDeltaFromSource(effectiveText);
-    let parsed = (attempt.ok && isPlainObject(attempt.value)) ? attempt.value : null;
-    const parseWarnings = (attempt.ok && Array.isArray(attempt.warnings)) ? [...attempt.warnings] : [];
-    const firstNonObjectSeen = Object.prototype.hasOwnProperty.call(attempt, 'nonObjectValue');
-    const firstNonObjectValue = firstNonObjectSeen ? attempt.nonObjectValue : undefined;
-    const sawMalformedCandidate = Boolean(attempt.sawCandidate);
-    const sawTruncatedCandidate = Boolean(attempt.truncatedJson);
+    let parsed = null;
+    let parseWarnings = [];
+    let firstNonObjectSeen = false;
+    let firstNonObjectValue = undefined;
+    let sawMalformedCandidate = false;
+    let sawTruncatedCandidate = false;
+
+    if (parseAsPlist) {
+        const plistAttempt = parsePlistExtractionLines(effectiveText, { finishReason });
+        if (!plistAttempt.ok) {
+            return {
+                ok: false,
+                error: plistAttempt.error || 'Malformed PList extraction reply.',
+                statusCode: 502,
+                warnings: Array.isArray(plistAttempt.warnings) ? plistAttempt.warnings : [],
+                delta: null,
+            };
+        }
+        parsed = plistAttempt.value;
+        parseWarnings = Array.isArray(plistAttempt.warnings) ? [...plistAttempt.warnings] : [];
+    } else {
+        const attempt = extractDeltaFromSource(effectiveText);
+        parsed = (attempt.ok && isPlainObject(attempt.value)) ? attempt.value : null;
+        parseWarnings = (attempt.ok && Array.isArray(attempt.warnings)) ? [...attempt.warnings] : [];
+        firstNonObjectSeen = Object.prototype.hasOwnProperty.call(attempt, 'nonObjectValue');
+        firstNonObjectValue = firstNonObjectSeen ? attempt.nonObjectValue : undefined;
+        sawMalformedCandidate = Boolean(attempt.sawCandidate);
+        sawTruncatedCandidate = Boolean(attempt.truncatedJson);
+    }
 
     if (!isPlainObject(parsed)) {
         if (firstNonObjectSeen) {
@@ -890,8 +1668,39 @@ export function parseAndValidateExtractionDelta(rawReply, {
         ) || null;
 
         // Validate explicit epistemics + anti-spoofing rules.
+        // Detect flattened top-level epistemic fields (e.g. `holder` / `epistemic_state` emitted directly on the edge
+        // instead of nested inside `epistemics: [...]`). Always warn loudly; rescue into `epistemics[0]` only when
+        // nested `epistemics` is absent/empty so all existing validation, anti-spoofing, and `false_belief` guards run identically.
         const epistemicByHolder = new Map();
-        const rawEpistemics = Array.isArray(item.epistemics) ? item.epistemics : [];
+        const flatHolderVal = item.holder ?? item.holder_raw ?? item.holderRaw;
+        const flatEpStateVal = item.epistemic_state ?? item.epistemicState;
+        const flatSourceEntityVal = item.source_entity ?? item.sourceEntity ?? item.source_entity_raw ?? item.sourceEntityRaw;
+        const flatBelievedFactVal = item.believed_fact ?? item.believedFact ?? item.believed_fact_text ?? item.believedFactText;
+        const hasFlatEpistemicFields = (
+            (flatHolderVal !== undefined && flatHolderVal !== null && String(flatHolderVal).trim() !== '')
+            || (flatEpStateVal !== undefined && flatEpStateVal !== null && String(flatEpStateVal).trim() !== '')
+            || (flatSourceEntityVal !== undefined && flatSourceEntityVal !== null && String(flatSourceEntityVal).trim() !== '')
+            || (flatBelievedFactVal !== undefined && flatBelievedFactVal !== null && String(flatBelievedFactVal).trim() !== '')
+        );
+        const rawNestedEpistemics = Array.isArray(item.epistemics) ? item.epistemics : [];
+        let rawEpistemics = rawNestedEpistemics;
+        if (hasFlatEpistemicFields) {
+            if (rawNestedEpistemics.length === 0) {
+                warnings.push(
+                    `Detected flattened epistemic field(s) on new_edges[${idx}] ("${subjectRaw}") without nested epistemics[]; rescuing into epistemics[0] for validation.`,
+                );
+                rawEpistemics = [{
+                    holder: flatHolderVal,
+                    epistemic_state: flatEpStateVal,
+                    source_entity: flatSourceEntityVal,
+                    believed_fact: flatBelievedFactVal,
+                }];
+            } else {
+                warnings.push(
+                    `Ignored stray flattened epistemic field(s) on new_edges[${idx}] ("${subjectRaw}") because nested epistemics[] is already present.`,
+                );
+            }
+        }
         if (rawEpistemics.length > MAX_EPISTEMICS_PER_EDGE) {
             warnings.push(`Truncated epistemics on new_edges[${idx}] to ${MAX_EPISTEMICS_PER_EDGE}.`);
         }

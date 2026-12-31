@@ -12,6 +12,7 @@ import {
     ALLOWED_CONSOLIDATION_MODES,
     clampInt,
     isLocalDefaultEndpointUrl,
+    normalizeEpisodicWireFormat,
     normalizeUiEmbedderMode,
     parseCoarseBrowserFromUa,
     parseOptionalFiniteNumber,
@@ -194,6 +195,7 @@ export function buildScrubbedDiagnosticsReport({
             depth: clampInt(s.depth, 0, 20, getDefaultSettings().depth),
             role,
             scanWorldInfo: Boolean(s.scanWorldInfo),
+            splitPinnedPrompt: Boolean(s.splitPinnedPrompt),
             enableAgentTools: Boolean(s.enableAgentTools),
             enableEpisodicMemory: Boolean(s.enableEpisodicMemory),
             enableWorldDirector: Boolean(s.enableWorldDirector),
@@ -201,6 +203,7 @@ export function buildScrubbedDiagnosticsReport({
             episodicWindowSize: clampInt(s.episodicWindowSize, 2, 12, getDefaultSettings().episodicWindowSize),
             episodicExtractInterval: clampInt(s.episodicExtractInterval, 1, 8, getDefaultSettings().episodicExtractInterval),
             episodicBudgetPct: clampInt(s.episodicBudgetPct, 15, 50, getDefaultSettings().episodicBudgetPct),
+            episodicWireFormat: normalizeEpisodicWireFormat(s.episodicWireFormat, getDefaultSettings().episodicWireFormat),
             episodicConsolidationMode,
             episodicAutoConsolidateTurns: clampInt(
                 s.episodicAutoConsolidateTurns,

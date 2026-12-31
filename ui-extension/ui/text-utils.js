@@ -180,6 +180,10 @@ export const LEGACY_EXTENSION_NAME = 'st_vault_rag';
 
 export const EXTENSION_PROMPT_KEY = 'ravenvault';
 
+export const PINNED_EXTENSION_PROMPT_KEY = 'ravenvault_pinned';
+
+export const PINNED_EXTENSION_PROMPT_DEPTH = 0;
+
 export const LEGACY_EXTENSION_PROMPT_KEY = 'st_vault_rag';
 
 export const CHAT_VAULT_META_KEY = 'ravenvault_vault';
@@ -223,6 +227,16 @@ export const ALLOWED_COMPILER_SOURCES = new Set(['st_active', 'custom']);
 export const ALLOWED_MODAL_EDITOR_MODES = new Set(['read', 'edit', 'raw']);
 
 export const ALLOWED_CONSOLIDATION_MODES = new Set(['deterministic', 'llm']);
+
+export const ALLOWED_EPISODIC_WIRE_FORMATS = new Set(['json', 'plist']);
+
+export function normalizeEpisodicWireFormat(rawFormat, fallback = 'json') {
+    const normalized = String(rawFormat ?? '').trim().toLowerCase();
+    if (ALLOWED_EPISODIC_WIRE_FORMATS.has(normalized)) {
+        return normalized;
+    }
+    return String(fallback ?? '').trim().toLowerCase() === 'plist' ? 'plist' : 'json';
+}
 
 export const VAULT_AGENT_TOOL_NAMES = Object.freeze(['vault_search', 'vault_read_page', 'vault_neighbors']);
 

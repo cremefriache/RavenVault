@@ -9,6 +9,7 @@ export {
     computeEffectiveSalience,
     computeUnsplitBatchSha256,
     DEFAULT_EXTRACTION_WINDOW,
+    EPISODIC_EXTRACT_PLIST_SYSTEM_PROMPT,
     EPISODIC_EXTRACT_SYSTEM_PROMPT,
     escapePromptTokens,
     MAX_ADAPTIVE_SUB_BATCHES,
@@ -18,6 +19,7 @@ export {
     MAX_THREAD_UPDATES_PER_TURN,
     MAX_TRANSPORT_ERROR_BYTES,
     MAX_TRANSPORT_RESPONSE_BYTES,
+    normalizeExtractionWireFormat,
     planAdaptiveExtractionBatches,
     prepareEpisodicExtraction,
     resolveSlotSwipeId,
@@ -25,7 +27,10 @@ export {
     VISIBILITIES,
 } from './episodic-extractor/prompts.mjs';
 export { createOpenAiExtractorTransport } from './episodic-extractor/transport.mjs';
-export { parseAndValidateExtractionDelta } from './episodic-extractor/validator.mjs';
+export {
+    parseAndValidateExtractionDelta,
+    parsePlistExtractionLines,
+} from './episodic-extractor/validator.mjs';
 export {
     buildCausalChain,
     buildCausalChainsMap,

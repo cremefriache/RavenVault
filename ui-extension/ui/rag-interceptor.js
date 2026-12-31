@@ -1,8 +1,15 @@
 /**
  * RavenVault UI: Passive-by-default RAG query fetcher and SillyTavern generate_interceptor (Layer 4).
  */
-import { stBridge } from './st-bridge.js';
-import { EXTENSION_PROMPT_KEY, formatInjectedPromptWithTemplate, PLUGIN_BASE } from './text-utils.js';
+import { getPromptPositions, stBridge } from './st-bridge.js';
+import {
+    escapeStMacros,
+    EXTENSION_PROMPT_KEY,
+    formatInjectedPromptWithTemplate,
+    PINNED_EXTENSION_PROMPT_DEPTH,
+    PINNED_EXTENSION_PROMPT_KEY,
+    PLUGIN_BASE,
+} from './text-utils.js';
 import { uiState } from './state.js';
 import {
     canUseEpisodicMemory,
@@ -189,21 +196,58 @@ export async function ravenvaultInterceptor(chat, _contextSize, _abort, type) {
 
     try {
         const result = await fetchVaultRagQuery(chat, { type });
-        const formatted = formatInjectedPromptWithTemplate(
-            result?.injectedPrompt,
-            settings.promptTemplate,
-            stBridge.getContext()?.substituteParams,
-        );
-        updatePreviewUi(result, formatted);
-        if (formatted) {
-            stBridge.setExtensionPrompt(
-                EXTENSION_PROMPT_KEY,
-                formatted,
-                settings.position,
-                settings.depth,
-                Boolean(settings.scanWorldInfo),
-                settings.role,
+        const stCtx = stBridge.getContext();
+        const rawPinned = typeof result?.pinnedPrompt === 'string' ? result.pinnedPrompt : '';
+        const useDualSlot = settings.splitPinnedPrompt === true && rawPinned.trim().length > 0;
+        if (useDualSlot) {
+            const pos = getPromptPositions();
+            const systemRole = stBridge.extension_prompt_roles?.SYSTEM ?? 0;
+            const escapedPinned = escapeStMacros(rawPinned);
+            const rawDynamic = typeof result?.dynamicPrompt === 'string' ? result.dynamicPrompt : '';
+            // Single-wrap promptTemplate onto dynamic lore only; keeping the pinned prefix raw
+            // prevents duplicate wrappers and keeps ravenvault_pinned byte-identical for KV caching
+            // even on pinned-only turns where dynamicPrompt is empty.
+            const formattedDynamic = formatInjectedPromptWithTemplate(
+                rawDynamic,
+                settings.promptTemplate,
+                stCtx?.substituteParams,
             );
+            updatePreviewUi(result, [escapedPinned, formattedDynamic].filter(Boolean).join('\n\n'));
+            stBridge.setExtensionPrompt(
+                PINNED_EXTENSION_PROMPT_KEY,
+                escapedPinned,
+                pos.IN_PROMPT_POSITION,
+                PINNED_EXTENSION_PROMPT_DEPTH,
+                false,
+                systemRole,
+            );
+            if (formattedDynamic) {
+                stBridge.setExtensionPrompt(
+                    EXTENSION_PROMPT_KEY,
+                    formattedDynamic,
+                    settings.position,
+                    settings.depth,
+                    Boolean(settings.scanWorldInfo),
+                    settings.role,
+                );
+            }
+        } else {
+            const formatted = formatInjectedPromptWithTemplate(
+                result?.injectedPrompt,
+                settings.promptTemplate,
+                stCtx?.substituteParams,
+            );
+            updatePreviewUi(result, formatted);
+            if (formatted) {
+                stBridge.setExtensionPrompt(
+                    EXTENSION_PROMPT_KEY,
+                    formatted,
+                    settings.position,
+                    settings.depth,
+                    Boolean(settings.scanWorldInfo),
+                    settings.role,
+                );
+            }
         }
     } catch (err) {
         console.error('[RavenVault] Interceptor query failed:', err);

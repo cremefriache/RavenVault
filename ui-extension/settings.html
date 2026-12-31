@@ -223,6 +223,22 @@
                                 </span>
                                 <input id="ravenvault_episodic_auto_sleep_turns" type="number" class="text_pole widthUnset ravenvault-field-control rv-field-control" min="0" max="200" step="1" />
                             </div>
+
+                            <div class="ravenvault-field-row rv-field">
+                                <span class="ravenvault-field-label ravenvault-label-with-tip">
+                                    <label for="ravenvault_episodic_wire_format">Extraction Format:</label>
+                                    <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: wire format used by the background memory extractor. Standard JSON is the default; Compact PList is a denser line-based format that cuts output tokens and tolerates imperfect syntax better on smaller models." aria-label="Help: Extraction Format">
+                                        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                    </button>
+                                </span>
+                                <span class="ravenvault-select-wrap ravenvault-field-control rv-field-control">
+                                    <select id="ravenvault_episodic_wire_format" class="text_pole ravenvault-select-native">
+                                        <option value="json">Standard JSON (Default)</option>
+                                        <option value="plist">Compact PList (Experimental)</option>
+                                    </select>
+                                    <i class="fa-solid fa-chevron-down ravenvault-select-caret" aria-hidden="true"></i>
+                                </span>
+                            </div>
                         </div>
                     </details>
                 </div>
@@ -446,6 +462,16 @@
                                         <i class="fa-solid fa-chevron-down ravenvault-select-caret" aria-hidden="true"></i>
                                     </span>
                                 </div>
+                            </div>
+
+                            <div class="ravenvault-toggle-row">
+                                <label class="checkbox_label" for="ravenvault_split_pinned_prompt">
+                                    <input id="ravenvault_split_pinned_prompt" type="checkbox" />
+                                    <span>Split pinned notes for prefix caching</span>
+                                </label>
+                                <button type="button" class="ravenvault-info-tip" data-tooltip="Opt-in: sends Always-Active notes right after the Main Prompt (System role) so chat history never pushes them out and caching stays fast. Needs a Main Prompt in your Chat Completion preset (if removed, SillyTavern skips it). Format Template wraps only dynamic lore. Off by default." aria-label="Help: Split pinned notes for prefix caching">
+                                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                                </button>
                             </div>
 
                             <div class="ravenvault-template-field">
